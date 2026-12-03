@@ -1,8 +1,8 @@
-/* Только для macload: отображение путей macOS на Windows */
+/* Только для macload: песочница путей macOS внутри корня macload */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <dirent.h>
+#include <errno.h>
 #include <unistd.h>
 #include <sys/stat.h>
 
@@ -12,8 +12,21 @@ static void show_realpath(const char *p)
     printf("realpath(%s) = %s\n", p, realpath(p, buf) ? buf : "NULL");
 }
 
+/* файл существует по пути Windows внутри MACLOAD_ROOT? */
+static int in_root(const char *rel)
+{
+    char p[2048];
+    snprintf(p, sizeof p, "%s\\%s", getenv("MACLOAD_ROOT"), rel);
+    FILE *f = fopen(p, "r");
+    if (f) fclose(f);
+    return f != NULL;
+}
+
 int main(void)
 {
+    char start[1024];
+    getcwd(start, sizeof start);
+
     FILE *f = fopen("/tmp/macload_paths.txt", "w");
     fputs("через /tmp", f);
     fclose(f);
@@ -22,6 +35,7 @@ int main(void)
     fgets(line, sizeof line, f);
     fclose(f);
     printf("/tmp и /private/tmp — одно место: '%s'\n", line);
+    printf("лежит в <корень>\\tmp: %d\n", in_root("tmp\\macload_paths.txt"));
     unlink("/var/tmp/macload_paths.txt");
     printf("удалён через /var/tmp: %d\n", access("/tmp/macload_paths.txt", F_OK) != 0);
 
@@ -41,22 +55,34 @@ int main(void)
     mkdir("/opt/local", 0755);
     chdir("/opt/local");
     printf("chdir(/opt/local) -> getcwd = %s\n", getcwd(cwd, sizeof cwd));
+    chdir(start);
     rmdir("/opt/local");
+    printf("вне песочницы getcwd — путь Windows с '/': %d\n",
+           getcwd(cwd, sizeof cwd) && cwd[1] == ':' && cwd[2] == '/' && !strchr(cwd, '\\'));
 
+    const char *home = getenv("HOME"), *user = getenv("USER");
     struct stat st;
-    printf("stat(/Users) — каталог: %d, stat(/Volumes) — каталог: %d\n",
-           stat("/Users", &st) == 0 && S_ISDIR(st.st_mode), stat("/Volumes", &st) == 0 && S_ISDIR(st.st_mode));
-    DIR *d = opendir("/Volumes");
-    int has_c = 0;
-    struct dirent *e;
-    while (d && (e = readdir(d))) if (!strcmp(e->d_name, "C") && e->d_type == DT_DIR) has_c = 1;
-    if (d) closedir(d);
-    printf("в /Volumes есть диск C: %d\n", has_c);
-    printf("/Volumes/C — каталог: %d\n", stat("/Volumes/C", &st) == 0 && S_ISDIR(st.st_mode));
+    printf("HOME = /Users/<USER>: %d, TMPDIR = %s\n",
+           home && user && !strncmp(home, "/Users/", 7) && !strcmp(home + 7, user), getenv("TMPDIR"));
+    printf("HOME существует: %d, /Users — каталог: %d\n", stat(home, &st) == 0 && S_ISDIR(st.st_mode),
+           stat("/Users", &st) == 0 && S_ISDIR(st.st_mode));
+    char hp[1200], rel[1200];
+    snprintf(hp, sizeof hp, "%s/macload_home.txt", home);
+    f = fopen(hp, "w");
+    fputs("дома", f);
+    fclose(f);
+    snprintf(rel, sizeof rel, "Users\\%s\\macload_home.txt", user);
+    printf("файл из HOME лежит внутри корня: %d\n", in_root(rel));
+    unlink(hp);
 
-    const char *home = getenv("HOME"), *tmpdir = getenv("TMPDIR");
-    printf("HOME начинается с /Users/: %d, TMPDIR = %s\n", home && !strncmp(home, "/Users/", 7), tmpdir ? tmpdir : "(нет)");
-    printf("HOME существует: %d\n", home && stat(home, &st) == 0 && S_ISDIR(st.st_mode));
+    f = fopen("/../../../../macload_escape.txt", "w");
+    if (f) { fputs("x", f); fclose(f); }
+    printf("/../../../../файл остался в корне: %d\n", in_root("macload_escape.txt"));
+    unlink("/macload_escape.txt");
+
+    errno = 0;
+    int r = stat("/Volumes", &st);
+    printf("/Volumes нет (реальные диски недоступны): %d\n", r != 0 && errno == ENOENT);
 
     f = fopen("/dev/null", "w");
     printf("/dev/null: открылся %d, запись %d\n", f != NULL, f ? fputs("в никуда", f) >= 0 : 0);

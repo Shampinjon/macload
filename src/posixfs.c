@@ -1,15 +1,19 @@
 /*
  * posixfs.c — пути macOS поверх файловой системы Windows и работа с каталогами.
  *
- * Отображение путей (в обе стороны):
- *   /Users/...            <-> C:\Users\...          (родитель %USERPROFILE%)
- *   /Volumes/X/...        <-> X:\...                (другие диски, как в macOS)
+ * Песочница: ВСЕ абсолютные пути macOS ведут внутрь корня macload
+ * (MACLOAD_ROOT или папка root\ рядом с macload.exe) и никогда — в
+ * реальные системные папки:
  *   /tmp, /private/tmp,
  *   /var/tmp              ->  <корень>\tmp
  *   /dev/null, /dev/tty   ->  NUL, CON
- *   /остальное            <-> <корень>\остальное    (корень: MACLOAD_ROOT или root\ рядом с macload.exe)
- *   C:\..., \\server\...  ->  как есть (пути, которые пользователь передал из Windows)
- *   относительные пути    ->  как есть
+ *   /остальное            <-> <корень>\остальное   (в т.ч. /Users/<имя> — домашний каталог)
+ * Снаружи песочницы программа видит только то, что ей явно дали:
+ *   C:\..., \\server\...  ->  как есть (путь Windows из командной строки)
+ *   относительные пути    ->  как есть (от текущей папки)
+ * Обратно (getcwd, realpath): путь внутри корня -> путь macOS, путь снаружи ->
+ * путь Windows с прямыми слешами ("C:/Users/имя/Desktop"), который снова
+ * принимается на вход.
  * Абсолютные POSIX-пути сначала нормализуются (".", "..", "//"), поэтому
  * "/../../x" — это "/x", и за пределы корня не выйти.
  */
@@ -18,7 +22,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
-#include <ctype.h>
 #include "loader.h"
 
 int  *libsys_errno_ptr(void);
@@ -40,7 +43,6 @@ int   libsys_setenv_default(const char *name, const char *value);
 /* ------------------------------------------------------------------ */
 
 static wchar_t g_root[MAX_PATH];       /* без завершающего '\' */
-static wchar_t g_users[MAX_PATH];      /* C:\Users             */
 static char    g_user[256] = "user";
 static INIT_ONCE g_once = INIT_ONCE_STATIC_INIT;
 
@@ -71,19 +73,13 @@ static BOOL CALLBACK init_paths(PINIT_ONCE o, PVOID p, PVOID *c)
     size_t n = wcslen(g_root);
     while (n > 3 && (g_root[n - 1] == L'\\' || g_root[n - 1] == L'/')) g_root[--n] = 0;
 
-    wchar_t prof[MAX_PATH];
-    DWORD pn = GetEnvironmentVariableW(L"USERPROFILE", prof, MAX_PATH);
-    if (pn && pn < MAX_PATH) {
-        wcscpy(g_users, prof);
-        wchar_t *slash = wcsrchr(g_users, L'\\');
-        if (slash) {
-            char *u = w_to_u8(slash + 1);
-            snprintf(g_user, sizeof g_user, "%s", u);
-            free(u);
-            *slash = 0;
-        }
-    } else {
-        wcscpy(g_users, L"C:\\Users");
+    /* имя пользователя — только для /Users/<имя> внутри песочницы */
+    wchar_t name[256];
+    DWORD nn = 256;
+    if (GetUserNameW(name, &nn)) {
+        char *u = w_to_u8(name);
+        snprintf(g_user, sizeof g_user, "%s", u);
+        free(u);
     }
     return TRUE;
 }
@@ -122,7 +118,7 @@ static char *normalize_abs(const char *path)
     return out;
 }
 
-/* "/Users/x" совпадает с префиксом "/Users"? Возвращает остаток ("" или "/x") */
+/* "/tmp/x" совпадает с префиксом "/tmp"? Возвращает остаток ("" или "/x") */
 static const char *after_prefix(const char *p, const char *prefix)
 {
     size_t n = strlen(prefix);
@@ -160,12 +156,6 @@ wchar_t *path_to_win(const char *path)
     if (!strcmp(n, "/dev/null")) w = _wcsdup(L"NUL");
     else if (!strcmp(n, "/dev/tty") || !strcmp(n, "/dev/stdout") || !strcmp(n, "/dev/stderr") ||
              !strcmp(n, "/dev/stdin")) w = _wcsdup(L"CON");
-    else if ((rest = after_prefix(n, "/Users"))) w = join_w(g_users, rest);
-    else if ((rest = after_prefix(n, "/Volumes")) && rest[0] == '/' &&
-             rest[1] && (rest[2] == 0 || rest[2] == '/') && isalpha((unsigned char)rest[1])) {
-        wchar_t drive[4] = { (wchar_t)(rest[1] & ~0x20), L':', 0, 0 };
-        w = join_w(drive, rest + 2);
-    }
     else if ((rest = after_prefix(n, "/tmp")) || (rest = after_prefix(n, "/private/tmp")) ||
              (rest = after_prefix(n, "/var/tmp"))) {
         wchar_t base[MAX_PATH + 8];
@@ -215,14 +205,11 @@ char *path_from_win(const wchar_t *win)
     swprintf(tmp, MAX_PATH + 8, L"%ls\\tmp", g_root);
     if ((rest = under(full, tmp))) return posix_join("/tmp", rest);
     if ((rest = under(full, g_root))) return posix_join("", rest);
-    if ((rest = under(full, g_users))) return posix_join("/Users", rest);
-    if (full[1] == L':') {
-        char pre[16];
-        snprintf(pre, sizeof pre, "/Volumes/%c", (char)(full[0] & ~0x20));
-        return posix_join(pre, full + 2);
-    }
-    char *u = w_to_u8(full);                         /* UNC: \\server\share -> //server/share */
+    /* вне песочницы — честный путь Windows: C:/Users/..., //server/share/... */
+    char *u = w_to_u8(full);
     for (char *c = u; *c; c++) if (*c == '\\') *c = '/';
+    size_t l = strlen(u);
+    if (l > 3 && u[l - 1] == '/') u[l - 1] = 0;
     return u;
 }
 
@@ -248,9 +235,6 @@ typedef struct {
     int      dd_fd;            /* первое поле, как __dd_fd у Apple (макрос dirfd) */
     HANDLE   find;
     int      pending;          /* в fd лежит ещё не отданная запись */
-    int      volumes;          /* виртуальный /Volumes: список дисков */
-    DWORD    drives;
-    int      drive_i;
     long long pos;
     wchar_t *pattern;
     WIN32_FIND_DATAW fd;
@@ -270,16 +254,6 @@ SYSV static mac_dir *m_opendir(const char *path)
     mac_dir *d = calloc(1, sizeof *d);
     if (!d) { SET_ERRNO(M_ENOMEM); return NULL; }
     d->dd_fd = -1;
-    if (path && path[0] == '/') {
-        char *n = normalize_abs(path);
-        if (!strcmp(n, "/Volumes")) {
-            d->volumes = 1;
-            d->drives = GetLogicalDrives();
-            free(n);
-            return d;
-        }
-        free(n);
-    }
     wchar_t *w = path_to_win(path && *path ? path : ".");
     DWORD attr = GetFileAttributesW(w);
     if (attr == INVALID_FILE_ATTRIBUTES) { libsys_set_errno_from_win32(GetLastError()); free(w); free(d); return NULL; }
@@ -318,16 +292,6 @@ static void fill_ent(mac_dir *d, const char *name, int type)
 SYSV static mac_dirent *m_readdir(mac_dir *d)
 {
     if (!d) { SET_ERRNO(M_EBADF); return NULL; }
-    if (d->volumes) {
-        /* «.», «..», затем буквы дисков */
-        if (d->pos == 0) { fill_ent(d, ".", DT_DIR); return &d->ent; }
-        if (d->pos == 1) { fill_ent(d, "..", DT_DIR); return &d->ent; }
-        while (d->drive_i < 26 && !(d->drives & (1u << d->drive_i))) d->drive_i++;
-        if (d->drive_i >= 26) return NULL;
-        char name[2] = { (char)('A' + d->drive_i++), 0 };
-        fill_ent(d, name, DT_DIR);
-        return &d->ent;
-    }
     if (d->find == INVALID_HANDLE_VALUE) return NULL;
     if (!d->pending) {
         if (!FindNextFileW(d->find, &d->fd)) return NULL;   /* конец каталога: errno не трогаем */
@@ -360,7 +324,6 @@ SYSV static void m_rewinddir(mac_dir *d)
 {
     if (!d) return;
     d->pos = 0;
-    if (d->volumes) { d->drive_i = 0; return; }
     if (d->find != INVALID_HANDLE_VALUE) FindClose(d->find);
     if (dir_open_find(d) < 0) d->find = INVALID_HANDLE_VALUE;
 }
@@ -472,7 +435,7 @@ SYSV static char *m_realpath(const char *path, char *resolved)
     if (path[0] == '/') {
         /* абсолютный POSIX-путь после нормализации уже канонический */
         p = normalize_abs(path);
-        if (strcmp(p, "/") && strcmp(p, "/Volumes") && GetFileAttributesW(w) == INVALID_FILE_ATTRIBUTES) {
+        if (strcmp(p, "/") && GetFileAttributesW(w) == INVALID_FILE_ATTRIBUTES) {
             libsys_set_errno_from_win32(GetLastError());
             free(w); free(p);
             return NULL;
@@ -572,12 +535,14 @@ SYSV static char *m_getlogin(void) { paths_init(); return g_user; }
 void posixfs_init(void)
 {
     paths_init();
-    wchar_t tmp[MAX_PATH + 8], vol[MAX_PATH + 16];
+    wchar_t tmp[MAX_PATH + 8], home[MAX_PATH + 300];
     swprintf(tmp, MAX_PATH + 8, L"%ls\\tmp", g_root);
-    swprintf(vol, MAX_PATH + 16, L"%ls\\Volumes", g_root);
     make_dirs(tmp);
-    CreateDirectoryW(vol, NULL);                  /* чтобы stat("/Volumes") видел каталог */
     fill_users();
+    wchar_t *wh = path_to_win(g_home);           /* /Users/<имя> — внутри песочницы */
+    swprintf(home, MAX_PATH + 300, L"%ls", wh);
+    free(wh);
+    make_dirs(home);
     /* окружение, которого ждут программы macOS (если пользователь не задал своё) */
     libsys_setenv_default("HOME", g_home);
     libsys_setenv_default("TMPDIR", "/tmp/");

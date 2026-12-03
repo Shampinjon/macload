@@ -75,9 +75,10 @@ int main(void)
     getcwd(before, sizeof before);
     printf("chdir: %d\n", chdir(D));
     getcwd(inside, sizeof inside);
-    printf("getcwd оканчивается на /%s: %d, начинается с '/': %d\n", D,
+    /* абсолютный: "/..." на macOS/Linux, "C:/..." у macload вне песочницы */
+    printf("getcwd оканчивается на /%s: %d, абсолютный: %d\n", D,
            strlen(inside) > strlen(D) && !strcmp(inside + strlen(inside) - strlen(D), D) && inside[strlen(inside) - strlen(D) - 1] == '/',
-           inside[0] == '/');
+           inside[0] == '/' || (inside[1] == ':' && inside[2] == '/'));
     FILE *f = fopen("a.txt", "r");
     char line[32] = "";
     fgets(line, sizeof line, f);

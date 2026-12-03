@@ -42,8 +42,9 @@ out=$(run_mac "$B/tests/missing.chained.macho"); c=$?
 grep -q "нереализованная функция _fork" "$W/err" && [ "$out" == "до fork" ] && [ $c == 134 ] \
     && ok "missing: $(grep -o 'нереализованная.*' "$W/err")" || { bad "missing (код $c)"; cat "$W/err"; }
 
-# Отображение путей macOS -> Windows (корень — во временном каталоге)
+# Песочница путей macOS (корень — во временном каталоге)
 exp_paths="/tmp и /private/tmp — одно место: 'через /tmp'
+лежит в <корень>\\tmp: 1
 удалён через /var/tmp: 1
 realpath(/tmp) = /tmp
 realpath(/tmp/../tmp/./) = /tmp
@@ -53,11 +54,12 @@ realpath(/) = /
 chdir(/tmp) -> getcwd = /tmp
 chdir(/) -> getcwd = /
 chdir(/opt/local) -> getcwd = /opt/local
-stat(/Users) — каталог: 1, stat(/Volumes) — каталог: 1
-в /Volumes есть диск C: 1
-/Volumes/C — каталог: 1
-HOME начинается с /Users/: 1, TMPDIR = /tmp/
-HOME существует: 1
+вне песочницы getcwd — путь Windows с '/': 1
+HOME = /Users/<USER>: 1, TMPDIR = /tmp/
+HOME существует: 1, /Users — каталог: 1
+файл из HOME лежит внутри корня: 1
+/../../../../файл остался в корне: 1
+/Volumes нет (реальные диски недоступны): 1
 /dev/null: открылся 1, запись 1"
 for v in paths.macho paths.chained.macho; do
     out=$(run_mac "$B/tests/$v"); c=$?

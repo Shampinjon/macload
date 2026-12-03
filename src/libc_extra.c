@@ -616,7 +616,6 @@ static int fill_from_handle(HANDLE h, mac_stat *st)
 
 SYSV static int m_stat(const char *path, mac_stat *st)
 {
-    if (path && path[0] == '/' && !strcmp(path + strspn(path, "/"), "Volumes")) path = "/Volumes";
     wchar_t *w = path_to_win(path);
     HANDLE h = CreateFileW(w, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                            NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
