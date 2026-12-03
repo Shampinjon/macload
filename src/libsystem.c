@@ -67,7 +67,7 @@ SYSV static void m___stack_chk_fail(void)
 {
     fflush(stdout);
     fprintf(stderr, "*** stack smashing detected ***\n");
-    ExitProcess(134);
+    macload_exit_process(134);
 }
 
 /* ------------------------------------------------------------------ */
@@ -93,12 +93,12 @@ void libsys_exit(int code)
 }
 
 SYSV static void m_exit(int c)  { libsys_exit(c); }
-SYSV static void m__exit(int c) { _exit(c); }
+SYSV static void m__exit(int c) { console_restore(); _exit(c); }
 SYSV static void m_abort(void)
 {
     fflush(stdout);
     fprintf(stderr, "Abort trap: 6\n");
-    ExitProcess(134);   /* 128 + SIGABRT, как увидит shell на macOS */
+    macload_exit_process(134);   /* 128 + SIGABRT, как увидит shell на macOS */
 }
 
 /* ------------------------------------------------------------------ */
@@ -703,7 +703,6 @@ void *shim_lookup(const char *name)
 void libsys_init(void)
 {
     env_init();
-    SetConsoleOutputCP(CP_UTF8);   /* чтобы UTF-8 из программы правильно выглядел в консоли */
 
     /* macOS не превращает \n в \r\n — переводим стандартные потоки в бинарный режим */
     _setmode(_fileno(stdin), _O_BINARY);

@@ -272,7 +272,7 @@ static __attribute__((noreturn)) void missing_called(const char *name)
     fflush(stdout);
     fprintf(stderr, "macload: вызвана нереализованная функция %s\n", name);
     fflush(stderr);
-    ExitProcess(134);
+    macload_exit_process(134);
 }
 
 static uint8_t *g_stub_page;

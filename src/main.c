@@ -15,6 +15,43 @@ typedef void (SYSV *mac_init_t)(int, char **, char **, char **);
 
 static macho_image g_img;
 
+/* ------------------------------------------------------------------ */
+/* Консоль. Все строки — и наши, и программы — в UTF-8, а консоль     */
+/* Windows по умолчанию в OEM-кодировке (CP866 для русской локали).    */
+/* Переключаем её в UTF-8 в самом начале и возвращаем как было при     */
+/* выходе: кодовая страница принадлежит консоли, а не процессу, и     */
+/* иначе cmd после нас так и остался бы в UTF-8.                       */
+/* ------------------------------------------------------------------ */
+
+static UINT g_old_out_cp, g_old_in_cp;
+
+static void console_utf8(void)
+{
+    UINT out = GetConsoleOutputCP(), in = GetConsoleCP();   /* 0 — консоли нет */
+    if (out && out != CP_UTF8 && SetConsoleOutputCP(CP_UTF8)) g_old_out_cp = out;
+    if (in && in != CP_UTF8 && SetConsoleCP(CP_UTF8)) g_old_in_cp = in;
+}
+
+void console_restore(void)
+{
+    if (g_old_out_cp) { SetConsoleOutputCP(g_old_out_cp); g_old_out_cp = 0; }
+    if (g_old_in_cp)  { SetConsoleCP(g_old_in_cp); g_old_in_cp = 0; }
+}
+
+void macload_exit_process(int code)
+{
+    fflush(NULL);
+    console_restore();
+    ExitProcess(code);
+}
+
+static BOOL WINAPI ctrl_handler(DWORD type)
+{
+    (void)type;
+    console_restore();     /* Ctrl+C / закрытие окна */
+    return FALSE;          /* дальше — стандартная обработка (завершение) */
+}
+
 static struct {
     int argc;
     char **argv, **envp, *apple[2];
@@ -55,7 +92,7 @@ static LONG WINAPI crash_handler(EXCEPTION_POINTERS *ep)
                 (void *)er->ExceptionInformation[1]);
     fprintf(stderr, "\n");
     fflush(stderr);
-    ExitProcess(128 + sig);
+    macload_exit_process(128 + sig);
     return EXCEPTION_EXECUTE_HANDLER;
 }
 
@@ -89,6 +126,10 @@ static void usage(void)
 
 int main(void)
 {
+    console_utf8();
+    atexit(console_restore);
+    SetConsoleCtrlHandler(ctrl_handler, TRUE);
+
     /* argv mingw — в ANSI-кодировке; берём UTF-16 и переводим в UTF-8 */
     int argc;
     wchar_t **wargv = CommandLineToArgvW(GetCommandLineW(), &argc);

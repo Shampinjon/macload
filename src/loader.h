@@ -67,4 +67,9 @@ wchar_t *u8_to_w(const char *s);
 char    *w_to_u8(const wchar_t *w);
 void  libsys_exit(int code) __attribute__((noreturn));
 
+/* main.c: консоль Windows переключается в UTF-8 на время работы
+ * и возвращается в исходную кодировку при любом выходе */
+void  console_restore(void);
+void  macload_exit_process(int code) __attribute__((noreturn));
+
 #endif
