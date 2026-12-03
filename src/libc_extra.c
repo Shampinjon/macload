@@ -84,7 +84,7 @@ SYSV static void m_arc4random_buf(void *buf, size_t n)
         ULONG chunk = n > 0x10000000 ? 0x10000000 : (ULONG)n;
         if (BCryptGenRandom(NULL, p, chunk, BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0) {
             fprintf(stderr, "macload: системный генератор случайных чисел недоступен\n");
-            macload_exit_process(134);
+            exit_signal(6);
         }
         p += chunk;
         n -= chunk;
@@ -219,15 +219,16 @@ SYSV static void m___assert_rtn(const char *func, const char *file, int line, co
     else
         fprintf(stderr, "Assertion failed: (%s), file %s, line %d.\n", expr, file, line);
     fprintf(stderr, "Abort trap: 6\n");
-    macload_exit_process(134);
+    exit_signal(6);
 }
 
 SYSV static int m_raise(int sig)
 {
-    /* обработчиков сигналов пока нет: действие по умолчанию — завершение */
+    /* обработчиков сигналов пока нет: действие по умолчанию */
+    if (sig == 0 || sig == 16 || (sig >= 17 && sig <= 23) || sig == 28 || sig == 29) return 0;
     fflush(NULL);
     if (sig == 6) fprintf(stderr, "Abort trap: 6\n");
-    macload_exit_process(128 + sig);
+    exit_signal(sig);
 }
 
 SYSV static void *m_memmem(const void *h, size_t hl, const void *n, size_t nl)
@@ -316,7 +317,8 @@ static long long gm_seconds(mac_tm *m)
 }
 
 SYSV static mac_tm *m_gmtime_r(const long long *t, mac_tm *out) { gm_fill(*t, out); return out; }
-static __thread mac_tm tm_buf;
+_Static_assert(sizeof(mac_tm) <= 64, "mac_tm");
+#define tm_buf (*(mac_tm *)ts_get()->tm_buf)
 SYSV static mac_tm *m_gmtime(const long long *t) { return m_gmtime_r(t, &tm_buf); }
 
 SYSV static long long m_timegm(mac_tm *m)
@@ -326,7 +328,7 @@ SYSV static long long m_timegm(mac_tm *m)
     return t;
 }
 
-static __thread char tz_name[2][64];
+#define tz_name (ts_get()->tz_name)
 
 SYSV static mac_tm *m_localtime_r(const long long *t, mac_tm *out)
 {
@@ -639,9 +641,9 @@ SYSV static int m_fstat(int fd, mac_stat *st)
 
 static int is_sep(char c) { return c == '/' || c == '\\'; }
 
+#define buf (ts_get()->path_buf[0])
 SYSV static char *m_dirname(char *path)
 {
-    static __thread char buf[1024];
     if (!path || !*path) return strcpy(buf, ".");
     size_t n = strlen(path);
     while (n > 1 && is_sep(path[n - 1])) n--;          /* хвостовые '/' */
@@ -654,9 +656,10 @@ SYSV static char *m_dirname(char *path)
     return buf;
 }
 
+#undef buf
+#define buf (ts_get()->path_buf[1])
 SYSV static char *m_basename(char *path)
 {
-    static __thread char buf[1024];
     if (!path || !*path) return strcpy(buf, ".");
     size_t end = strlen(path);
     while (end > 1 && is_sep(path[end - 1])) end--;
@@ -667,6 +670,7 @@ SYSV static char *m_basename(char *path)
     buf[end - start] = 0;
     return buf;
 }
+#undef buf
 
 SYSV static long long m_pathconf(const char *path, int name)
 {

@@ -281,11 +281,15 @@ int macho_map(macho_image *img)
     /* Пытаемся встать на «родной» адрес (обычно 0x100000000), иначе куда дадут.
      * Резервируем одним куском: гранулярность VirtualAlloc — 64 КБ,
      * а сегменты Mach-O выровнены по 4 КБ. */
-    if (!g_force_slide)
+    /* Образы без родного адреса (обычно .dylib с vmaddr 0) — в арену vmem.c:
+     * там их найдёт fork(). Образ на родном адресе запоминаем отдельно. */
+    if (!g_force_slide && img->vm_lo) {
         img->base = VirtualAlloc((void *)(uintptr_t)img->vm_lo, size,
                                  MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+        if (img->base) vm_track(img->base, size);
+    }
     if (!img->base)
-        img->base = VirtualAlloc(NULL, size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+        img->base = vm_alloc(size, PAGE_READWRITE);
     if (!img->base) {
         fprintf(stderr, "macload: VirtualAlloc(%zu) не удался: %lu\n", size, GetLastError());
         return -1;
@@ -320,7 +324,7 @@ static __attribute__((noreturn)) void missing_called(const char *name)
     fflush(stdout);
     fprintf(stderr, "macload: вызвана нереализованная функция %s\n", name);
     fflush(stderr);
-    macload_exit_process(134);
+    exit_signal(6);
 }
 
 static uint8_t *g_stub_page;
@@ -336,7 +340,7 @@ void *macho_missing_stub(const char *name)
         if (!strcmp(g_missing[i].name, name)) return g_missing[i].addr;
 
     if (!g_stub_page) {
-        g_stub_page = VirtualAlloc(NULL, 1 << 17, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE);
+        g_stub_page = vm_alloc(1 << 17, PAGE_EXECUTE_READWRITE);
         if (!g_stub_page) return NULL;
     }
     if (g_stub_used + 32 > (1 << 17) || g_nmissing >= 4096) return NULL;

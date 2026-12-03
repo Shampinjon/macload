@@ -341,8 +341,8 @@ SYSV static int m_dirfd(mac_dir *d) { return d ? d->dd_fd : -1; }
 
 typedef int (SYSV *mac_select_fn)(const mac_dirent *);
 typedef int (SYSV *mac_dcmp_fn)(const mac_dirent **, const mac_dirent **);
-static __thread mac_dcmp_fn cur_dcmp;
-static int dcmp_tramp(const void *a, const void *b) { return cur_dcmp((const mac_dirent **)a, (const mac_dirent **)b); }
+#define cur_dcmp (*(mac_dcmp_fn *)&ts_get()->dcmp)
+static int dcmp_tramp(const void *a, const void *b) { return sysv_call2(ts_get()->dcmp, a, b); }
 
 SYSV static int m_scandir(const char *path, mac_dirent ***list, mac_select_fn sel, mac_dcmp_fn cmp)
 {
@@ -563,3 +563,10 @@ const struct shim_entry posixfs_shims[] = {
     F(_getpwuid, m_getpwuid), F(_getpwnam, m_getpwnam), F(_getlogin, m_getlogin),
     { NULL, NULL }
 };
+
+/* Корень песочницы — потомкам (exec, posix_spawn) */
+const wchar_t *posixfs_root(void)
+{
+    InitOnceExecuteOnce(&g_once, init_paths, NULL, NULL);
+    return g_root[0] ? g_root : NULL;
+}

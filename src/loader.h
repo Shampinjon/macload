@@ -6,6 +6,57 @@
 #include <wchar.h>
 #include "macho.h"
 
+/* ------------------------------------------------------------------ */
+/* Память (vmem.c). Весь наш код выделяет память через ml_malloc: она  */
+/* лежит в арене по фиксированному адресу и копируется при fork().     */
+/* ------------------------------------------------------------------ */
+#define NOFORK __attribute__((section(".nofork")))   /* у каждого процесса своя */
+
+void  *ml_malloc(size_t n);
+void  *ml_calloc(size_t a, size_t b);
+void  *ml_realloc(void *p, size_t n);
+void   ml_free(void *p);
+void  *ml_memalign(size_t align, size_t n);
+size_t ml_usable_size(const void *p);
+char  *ml_strdup(const char *s);
+wchar_t *ml_wcsdup(const wchar_t *s);
+#define malloc(n)      ml_malloc(n)
+#define calloc(a, b)   ml_calloc(a, b)
+#define realloc(p, n)  ml_realloc(p, n)
+#define free(p)        ml_free(p)
+#define strdup(s)      ml_strdup(s)
+#define _strdup(s)     ml_strdup(s)
+#define _wcsdup(s)     ml_wcsdup(s)
+
+int   vm_init(uintptr_t want);
+void  vm_activate(void);
+uintptr_t vm_base(void);
+void *vm_alloc(size_t size, unsigned long prot);
+void  vm_free(void *p, size_t size);
+void  vm_track(void *addr, size_t size);
+int   vm_fork_ready(void);
+int   vm_copy_to(void *child, uintptr_t skip_lo, uintptr_t skip_hi);
+
+/* Состояние потока: всё, что раньше было __thread в нашем коде.
+ * (__thread в mingw — emutls, его не перенести в потомка fork.) */
+typedef struct tstate {
+    int   err;                  /* errno macOS */
+    void *self;                 /* mthread */
+    void **tsd;                 /* pthread_getspecific */
+    uint8_t *tlv_blocks[8];     /* __thread программы */
+    void *cmp, *dcmp;           /* компараторы qsort/scandir */
+    _Alignas(16) char tm_buf[64];
+    char  tz_name[2][64];
+    char  path_buf[2][1024];    /* dirname/basename */
+    char  dl_err[2300];
+    int   dl_err_set;
+    char  dl_leaf[260], dl_fname[2048], dl_sname[512];
+} tstate;
+tstate *ts_get(void);
+int     sysv_call2(void *fn, const void *a, const void *b);   /* thunks.S */
+void    ts_set(tstate *t);
+void    ts_release(void);
+
 /* Функции, вызываемые из macOS-кода, должны следовать System V ABI. */
 #define SYSV __attribute__((sysv_abi))
 
@@ -117,6 +168,17 @@ void  libsys_exit(int code) __attribute__((noreturn));
 /* main.c: консоль Windows переключается в UTF-8 на время работы
  * и возвращается в исходную кодировку при любом выходе */
 void  console_restore(void);
+void  exit_signal(int sig) __attribute__((noreturn));   /* смерть от сигнала */
+
+/* process.c — fork/exec/wait/pipe */
+extern const struct shim_entry process_shims[];
+extern int g_is_child;          /* нас запустил macload (fork/exec) */
+int   fork_child_main(int argc, char **argv);
+void  proc_init(void);
+void  fd_set_cloexec(int fd, int on);
+void  fd_noinherit(int fd);
+int   exec_wait_exit_code(unsigned long code);
+extern uintptr_t g_stack_lo, g_stack_hi;   /* стек программы (в арене) */
 void  macload_exit_process(int code) __attribute__((noreturn));
 
 #endif

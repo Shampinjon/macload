@@ -118,3 +118,100 @@ m_chkstk_darwin:
     popq    %rax
     popq    %rcx
     ret
+
+/* exec-семейство с переменным числом аргументов (process.c) */
+SYSV_VARIADIC thunk_execl,  impl_execl
+SYSV_VARIADIC thunk_execlp, impl_execlp
+SYSV_VARIADIC thunk_execle, impl_execle
+
+/*
+ * fork(): вызывается из macOS-кода (SysV). Сохраняем callee-saved регистры
+ * SysV, rsp и адрес возврата в g_fork_ctx — потомок продолжит отсюда же
+ * (fork_resume) с нулём в eax. Затем обычный Win64-вызов fork_parent().
+ */
+    .globl  m_fork
+    .p2align 4
+m_fork:
+    leaq    g_fork_ctx(%rip), %rax
+    movq    %rbx, 0(%rax)
+    movq    %rbp, 8(%rax)
+    movq    %r12, 16(%rax)
+    movq    %r13, 24(%rax)
+    movq    %r14, 32(%rax)
+    movq    %r15, 40(%rax)
+    leaq    8(%rsp), %rcx
+    movq    %rcx, 48(%rax)          /* rsp после возврата */
+    movq    (%rsp), %rcx
+    movq    %rcx, 56(%rax)          /* адрес возврата */
+    stmxcsr 64(%rax)
+    fnstcw  68(%rax)
+    subq    $40, %rsp               /* shadow space + выравнивание */
+    call    fork_parent
+    addq    $40, %rsp
+    ret
+
+/* fork_resume(ctx) — в потомке: регистры и стек как у родителя, fork() вернул 0 */
+    .globl  fork_resume
+    .p2align 4
+fork_resume:
+    movq    0(%rcx), %rbx
+    movq    8(%rcx), %rbp
+    movq    16(%rcx), %r12
+    movq    24(%rcx), %r13
+    movq    32(%rcx), %r14
+    movq    40(%rcx), %r15
+    ldmxcsr 64(%rcx)
+    fldcw   68(%rcx)
+    movq    48(%rcx), %rsp
+    xorl    %eax, %eax
+    jmpq    *56(%rcx)
+
+/* call_on_stack(fn, top): вызвать fn() на другом стеке (не возвращается) */
+    .globl  call_on_stack
+    .p2align 4
+call_on_stack:
+    movq    %rdx, %rsp
+    andq    $-16, %rsp
+    subq    $32, %rsp
+    callq   *%rcx
+    ud2
+
+/*
+ * sysv_call2(f, a, b): Win64-код вызывает SysV-функцию f(a, b).
+ * SysV портит rdi, rsi и xmm6-15, которые Win64 считает сохраняемыми.
+ * (gcc 13 умеет это сам, но в части мест падает с internal compiler error.)
+ */
+    .globl  sysv_call2
+    .p2align 4
+sysv_call2:
+    pushq   %rdi
+    pushq   %rsi
+    subq    $168, %rsp
+    movdqu  %xmm6, 0(%rsp)
+    movdqu  %xmm7, 16(%rsp)
+    movdqu  %xmm8, 32(%rsp)
+    movdqu  %xmm9, 48(%rsp)
+    movdqu  %xmm10, 64(%rsp)
+    movdqu  %xmm11, 80(%rsp)
+    movdqu  %xmm12, 96(%rsp)
+    movdqu  %xmm13, 112(%rsp)
+    movdqu  %xmm14, 128(%rsp)
+    movdqu  %xmm15, 144(%rsp)
+    movq    %rcx, %rax
+    movq    %rdx, %rdi
+    movq    %r8, %rsi
+    callq   *%rax
+    movdqu  0(%rsp), %xmm6
+    movdqu  16(%rsp), %xmm7
+    movdqu  32(%rsp), %xmm8
+    movdqu  48(%rsp), %xmm9
+    movdqu  64(%rsp), %xmm10
+    movdqu  80(%rsp), %xmm11
+    movdqu  96(%rsp), %xmm12
+    movdqu  112(%rsp), %xmm13
+    movdqu  128(%rsp), %xmm14
+    movdqu  144(%rsp), %xmm15
+    addq    $168, %rsp
+    popq    %rsi
+    popq    %rdi
+    ret

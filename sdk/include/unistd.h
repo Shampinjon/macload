@@ -35,6 +35,21 @@ uid_t   geteuid(void);
 gid_t   getgid(void);
 gid_t   getegid(void);
 char   *getlogin(void);
+pid_t   fork(void);
+pid_t   vfork(void);
+pid_t   getppid(void);
+pid_t   getpgrp(void);
+pid_t   setsid(void);
+int     setpgid(pid_t, pid_t);
+int     execve(const char *, char *const [], char *const []);
+int     execv(const char *, char *const []);
+int     execvp(const char *, char *const []);
+int     execl(const char *, const char *, ...);
+int     execlp(const char *, const char *, ...);
+int     execle(const char *, const char *, ...);
+int     pipe(int [2]);
+int     dup(int);
+int     dup2(int, int);
 #define _PC_NAME_MAX 4
 #define _PC_PATH_MAX 5
 #define _SC_PAGESIZE          29

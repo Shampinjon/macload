@@ -456,11 +456,11 @@ static macho_image *image_of(uint64_t addr)
 
 static const char *leaf_name(macho_image *im)
 {
-    static __thread char buf[260];
+    char *buf = ts_get()->dl_leaf;
     const wchar_t *s1 = wcsrchr(im->path_w, L'\\'), *s2 = wcsrchr(im->path_w, L'/');
     const wchar_t *s = s1 > s2 ? s1 : s2;
     char *u = w_to_u8(s ? s + 1 : im->path_w);
-    snprintf(buf, sizeof buf, "%s", u);
+    snprintf(buf, sizeof ts_get()->dl_leaf, "%s", u);
     free(u);
     return buf;
 }
@@ -484,8 +484,8 @@ const char *dyld_symbolize(uint64_t addr, uint64_t *off, const char **image)
 #define RTLD_NOLOAD     0x10
 
 static char g_hle_handle;                     /* «дескриптор» нашей libSystem */
-static __thread char dl_err[2300];
-static __thread int dl_err_set;
+#define dl_err (ts_get()->dl_err)
+#define dl_err_set (ts_get()->dl_err_set)
 
 static void set_dlerror(const char *fmt, const char *a, const char *b)
 {
@@ -567,16 +567,16 @@ SYSV static int m_dladdr(const void *addr, mac_dl_info *info)
 {
     macho_image *im = image_of((uint64_t)(uintptr_t)addr);
     if (!im) return 0;
-    static __thread char fname[2048], sname[512];
+    char *fname = ts_get()->dl_fname, *sname = ts_get()->dl_sname;
     char *p = path_from_win(im->path_w);
-    snprintf(fname, sizeof fname, "%s", p);
+    snprintf(fname, sizeof ts_get()->dl_fname, "%s", p);
     free(p);
     info->dli_fname = fname;
     info->dli_fbase = macho_host(im, im->text_vmaddr);
     uint64_t off = 0;
     const char *s = macho_symbolize(im, (uint64_t)(uintptr_t)addr, &off);
     if (s) {
-        snprintf(sname, sizeof sname, "%s", s[0] == '_' ? s + 1 : s);
+        snprintf(sname, sizeof ts_get()->dl_sname, "%s", s[0] == '_' ? s + 1 : s);
         info->dli_sname = sname;
         info->dli_saddr = (char *)addr - off;
     } else {

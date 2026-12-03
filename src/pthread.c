@@ -68,11 +68,11 @@ typedef struct mthread {
     volatile LONG refs;     /* поток + (join или detach); освобождаем на нуле */
 } mthread;
 
-static __thread mthread *cur_thread;
+#define cur_thread (*(mthread **)&ts_get()->self)
 
 #define MAX_KEYS 512
 static struct { volatile LONG used; mac_dtor_fn dtor; } keys[MAX_KEYS];
-static __thread void **tsd;
+#define tsd (ts_get()->tsd)
 
 static void tsd_run_destructors(void)
 {
@@ -108,6 +108,14 @@ static void thread_finish(mthread *t)
     tsd_run_destructors();
     tlv_thread_exit();
     thread_release(t);
+    ts_release();
+}
+
+/* Потомок fork: тот же mthread, но поток Windows уже другой */
+void pthread_after_fork_child(void)
+{
+    mthread *t = cur_thread;
+    if (t) { t->tid = GetCurrentThreadId(); t->h = NULL; }
 }
 
 static DWORD WINAPI thread_entry(void *p)
@@ -486,7 +494,7 @@ SYSV static long long m_sysconf(int name)
 #define MAX_TLV_IMAGES 8
 static struct { const uint8_t *tmpl; size_t size, align; } tlv_images[MAX_TLV_IMAGES];
 static int n_tlv_images;
-static __thread uint8_t *tlv_blocks[MAX_TLV_IMAGES];
+#define tlv_blocks (ts_get()->tlv_blocks)
 
 int tlv_register(const void *tmpl, size_t size, size_t align)
 {
@@ -505,7 +513,7 @@ void *tlv_lookup(tlv_desc *d)
     uint8_t *b = tlv_blocks[d->key];
     if (!b) {
         size_t sz = tlv_images[d->key].size ? tlv_images[d->key].size : 1;
-        b = _aligned_malloc(sz, tlv_images[d->key].align);
+        b = ml_memalign(tlv_images[d->key].align, sz);
         if (!b) { fprintf(stderr, "macload: нет памяти под TLS\n"); macload_exit_process(134); }
         memcpy(b, tlv_images[d->key].tmpl, tlv_images[d->key].size);
         tlv_blocks[d->key] = b;
@@ -516,7 +524,7 @@ void *tlv_lookup(tlv_desc *d)
 void tlv_thread_exit(void)
 {
     for (int i = 0; i < n_tlv_images; i++) {
-        _aligned_free(tlv_blocks[i]);
+        ml_free(tlv_blocks[i]);
         tlv_blocks[i] = NULL;
     }
 }

@@ -21,7 +21,7 @@ typedef int  (SYSV *mac_main_t)(int, char **, char **, char **);
 /* иначе cmd после нас так и остался бы в UTF-8.                       */
 /* ------------------------------------------------------------------ */
 
-static UINT g_old_out_cp, g_old_in_cp;
+NOFORK static UINT g_old_out_cp, g_old_in_cp;   /* у потомков fork — свои (нулевые) */
 
 static void console_utf8(void)
 {
@@ -41,6 +41,15 @@ void macload_exit_process(int code)
     fflush(NULL);
     console_restore();
     ExitProcess(code);
+}
+
+/* Смерть от сигнала: потомку macload — особый код (его разберёт waitpid),
+ * наверху — привычный для shell 128 + номер сигнала */
+void exit_signal(int sig)
+{
+    fflush(NULL);
+    if (g_is_child) ExitProcess(0x4D4C0000u | (unsigned)sig);
+    macload_exit_process(128 + sig);
 }
 
 static BOOL WINAPI ctrl_handler(DWORD type)
@@ -89,13 +98,14 @@ static LONG WINAPI crash_handler(EXCEPTION_POINTERS *ep)
                 (void *)er->ExceptionInformation[1]);
     fprintf(stderr, "\n");
     fflush(stderr);
-    macload_exit_process(128 + sig);
+    exit_signal(sig);
     return EXCEPTION_EXECUTE_HANDLER;
 }
 
-static DWORD WINAPI run_thread(LPVOID unused)
+void call_on_stack(void (*fn)(void), void *top) __attribute__((noreturn));
+
+static void program_start(void)
 {
-    (void)unused;
     /* конструкторы: сначала библиотеки (в порядке зависимостей), потом программа */
     dyld_run_initializers(g_run.argc, g_run.argv, g_run.envp, g_run.apple);
 
@@ -106,11 +116,48 @@ static DWORD WINAPI run_thread(LPVOID unused)
     libsys_exit(r);
 }
 
+/* Поток программы. Стек — в арене (vmem.c), полностью закоммиченный:
+ * macOS-код не умеет «прощупывать» guard-страницы Windows по одной,
+ * а fork() должен найти стек в потомке по тому же адресу. */
+static DWORD WINAPI run_thread(LPVOID param)
+{
+    size_t size = (size_t)(uintptr_t)param;
+    uint8_t *lo = vm_alloc(size, PAGE_READWRITE);
+    if (!lo) program_start();          /* без арены — на обычном стеке потока */
+    g_stack_lo = (uintptr_t)lo;
+    g_stack_hi = (uintptr_t)lo + size;
+    NT_TIB *tib = (NT_TIB *)NtCurrentTeb();
+    tib->StackBase = (void *)g_stack_hi;
+    tib->StackLimit = (void *)g_stack_lo;
+    call_on_stack(program_start, (void *)(g_stack_hi - 64));
+}
+
+/* Стек программы — свой (в арене), и в macOS-коде нет таблиц раскрутки
+ * Windows: до «необработанного исключения» дело может не дойти. Векторный
+ * обработчик вызывается первым — им и ловим падения. */
+static LONG WINAPI crash_vectored(EXCEPTION_POINTERS *ep)
+{
+    switch (ep->ExceptionRecord->ExceptionCode) {
+    case EXCEPTION_ACCESS_VIOLATION: case EXCEPTION_ILLEGAL_INSTRUCTION:
+    case EXCEPTION_PRIV_INSTRUCTION: case EXCEPTION_INT_DIVIDE_BY_ZERO:
+    case EXCEPTION_STACK_OVERFLOW:
+        return crash_handler(ep);
+    default:
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+}
+
+void install_crash_handler(void)
+{
+    SetUnhandledExceptionFilter(crash_handler);
+    AddVectoredExceptionHandler(1, crash_vectored);
+}
+
 static void usage(void)
 {
     fprintf(stderr,
             "macload %s — запуск macOS (Mach-O x86_64) программ на Windows\n"
-            "  macload [-v] [-s] программа [аргументы...]\n"
+            "  macload [-v] [-s] [--argv0 имя] программа [аргументы...]\n"
             "    -v  подробный лог загрузки\n"
             "    -s  загрузить не по родному адресу (проверка rebase)\n"
             "  macload --dump программа     устройство файла, нереализованные функции\n"
@@ -123,13 +170,24 @@ static void usage(void)
 
 int main(void)
 {
+    int argc;
+    wchar_t **wargv = CommandLineToArgvW(GetCommandLineW(), &argc);
+
+    /* Потомок fork(): память придёт от родителя, ничего не инициализируем */
+    if (argc >= 2 && !wcscmp(wargv[1], L"--fork-child")) {
+        install_crash_handler();
+        return fork_child_main(0, NULL);
+    }
+
+    /* Арена по фиксированному адресу: с этого момента вся наша память там */
+    if (vm_init(0) == 0) vm_activate();
+    else LOG("арена не зарезервирована: fork() недоступен\n");
+
     console_utf8();
     atexit(console_restore);
     SetConsoleCtrlHandler(ctrl_handler, TRUE);
 
     /* argv mingw — в ANSI-кодировке; берём UTF-16 и переводим в UTF-8 */
-    int argc;
-    wchar_t **wargv = CommandLineToArgvW(GetCommandLineW(), &argc);
     char **argv = calloc(argc + 1, sizeof(char *));
     for (int k = 0; k < argc; k++) argv[k] = w_to_u8(wargv[k]);
     LocalFree(wargv);
@@ -141,8 +199,10 @@ int main(void)
         return update_install(argc >= 3 && !strcmp(argv[2], "-y"));
 
     int i = 1, dump = 0;
+    const char *argv0 = NULL;
     for (; i < argc && argv[i][0] == '-'; i++) {
         if (!strcmp(argv[i], "-v")) g_verbose = 1;
+        else if (!strcmp(argv[i], "--argv0") && i + 1 < argc) argv0 = argv[++i];
         else if (!strcmp(argv[i], "-s")) g_force_slide = 1;
         else if (!strcmp(argv[i], "--dump")) dump = 1;
         else if (!strcmp(argv[i], "--")) { i++; break; }
@@ -156,11 +216,12 @@ int main(void)
     if (!dyld_load_main(path)) return 1;      /* программа и все её .dylib */
     if (dyld_prepare() < 0) return 1;        /* привязки, TLS, права страниц */
     libsys_init();
-    SetUnhandledExceptionFilter(crash_handler);
+    install_crash_handler();
 
     /* argv программы: путь к ней и её аргументы */
     g_run.argc = argc - i;
     g_run.argv = &argv[i];
+    if (argv0) argv[i] = (char *)argv0;   /* exec: argv[0] не обязан совпадать с путём */
     g_run.envp = libsys_environ();
     static char exe[MAX_PATH + 32];
     snprintf(exe, sizeof exe, "executable_path=%s", path);
@@ -171,7 +232,7 @@ int main(void)
      * «прощупывать» guard-страницы Windows по одной, поэтому заранее
      * выделяем весь стек (8 МБ — как на macOS по умолчанию). */
     SIZE_T stack = g_main_image->stacksize ? g_main_image->stacksize : (8u << 20);
-    HANDLE t = CreateThread(NULL, stack, run_thread, NULL, 0, NULL);
+    HANDLE t = CreateThread(NULL, vm_base() ? (1u << 20) : stack, run_thread, (LPVOID)(uintptr_t)stack, 0, NULL);
     if (!t) { fprintf(stderr, "macload: CreateThread: %lu\n", GetLastError()); return 1; }
     WaitForSingleObject(t, INFINITE);
     DWORD code = 0;

@@ -27,7 +27,7 @@
 /* errno: номера macOS и MS CRT совпадают до 34, кроме EAGAIN/EDEADLK  */
 /* ------------------------------------------------------------------ */
 
-static __thread int mac_errno;
+#define mac_errno (ts_get()->err)
 
 static int win2mac_errno(int e)
 {
@@ -86,7 +86,7 @@ SYSV static void m___stack_chk_fail(void)
 {
     fflush(stdout);
     fprintf(stderr, "*** stack smashing detected ***\n");
-    macload_exit_process(134);
+    exit_signal(6);
 }
 
 /* ------------------------------------------------------------------ */
@@ -117,7 +117,7 @@ SYSV static void m_abort(void)
 {
     fflush(stdout);
     fprintf(stderr, "Abort trap: 6\n");
-    macload_exit_process(134);   /* 128 + SIGABRT, как увидит shell на macOS */
+    exit_signal(6);   /* 128 + SIGABRT, как увидит shell на macOS */
 }
 
 /* ------------------------------------------------------------------ */
@@ -204,6 +204,12 @@ SYSV static int m_unsetenv(const char *n)
     SetEnvironmentVariableW(wn, NULL);
     free(wn);
     return 0;
+}
+
+const char *libsys_getenv(const char *n)
+{
+    int i = env_find(n, strlen(n));
+    return i < 0 ? NULL : mac_environ[i] + strlen(n) + 1;
 }
 
 SYSV static char ***m__NSGetEnviron(void) { return &mac_environ; }
@@ -297,8 +303,8 @@ SYSV static long long m_labs(long long x) { return x < 0 ? -x : x; }
 /* qsort/bsearch: компаратор — SysV-функция, а msvcrt вызовет его по Win64.
  * Нужен переходник: нативный компаратор, который зовёт macOS-компаратор. */
 typedef int (SYSV *mac_cmp)(const void *, const void *);
-static __thread mac_cmp cur_cmp;
-static int cmp_tramp(const void *a, const void *b) { return cur_cmp(a, b); }
+#define cur_cmp (*(mac_cmp *)&ts_get()->cmp)
+static int cmp_tramp(const void *a, const void *b) { return sysv_call2(ts_get()->cmp, a, b); }
 
 SYSV static void m_qsort(void *base, size_t n, size_t sz, mac_cmp cmp)
 {
@@ -498,7 +504,7 @@ SYSV static int m_vsscanf(const char *str, const char *fmt, sysv_va *ap)
 /* POSIX I/O                                                           */
 /* ------------------------------------------------------------------ */
 
-SYSV static int m_open(const char *path, int flags, int mode)
+int libsys_open(const char *path, int flags, int mode)
 {
     /* open() вариадический, но целые аргументы в SysV лежат в тех же
      * регистрах, что и у обычной функции, — thunk не нужен. */
@@ -517,13 +523,18 @@ SYSV static int m_open(const char *path, int flags, int mode)
     wchar_t *wp = path_to_win(path);
     int r = _wopen(wp, w, pm);
     if (r < 0) set_err();
+    else {
+        fd_noinherit(r);
+        fd_set_cloexec(r, (flags & 0x1000000) != 0);   /* O_CLOEXEC */
+    }
     free(wp);
     return r;
 }
+SYSV static int m_open(const char *path, int flags, int mode) { return libsys_open(path, flags, mode); }
 
 SYSV static long long m_read(int fd, void *b, size_t n)  { int r = _read(fd, b, (unsigned)n);  if (r < 0) set_err(); return r; }
 SYSV static long long m_write(int fd, const void *b, size_t n) { int r = _write(fd, b, (unsigned)n); if (r < 0) set_err(); return r; }
-SYSV static int  m_close(int fd) { int r = _close(fd); if (r < 0) set_err(); return r; }
+SYSV static int  m_close(int fd) { int r = _close(fd); if (r < 0) set_err(); else fd_set_cloexec(fd, 0); return r; }
 SYSV static long long m_lseek(int fd, long long off, int wh) { long long r = _lseeki64(fd, off, wh); if (r < 0) set_err(); return r; }
 SYSV static int  m_unlink(const char *p) { wchar_t *w = path_to_win(p); int r = _wunlink(w); if (r < 0) set_err(); free(w); return r; }
 SYSV static int  m_access(const char *p, int m) { wchar_t *w = path_to_win(p); int r = _waccess(w, m & 6); if (r < 0) set_err(); free(w); return r; }  /* X_OK нет */
@@ -725,6 +736,8 @@ static void *shim_lookup_exact(const char *name)
         if (!strcmp(e->name, name)) return e->addr;
     for (const struct shim_entry *e = posixfs_shims; e->name; e++)
         if (!strcmp(e->name, name)) return e->addr;
+    for (const struct shim_entry *e = process_shims; e->name; e++)
+        if (!strcmp(e->name, name)) return e->addr;
     for (const struct shim_entry *e = dyld_shims; e->name; e++)
         if (!strcmp(e->name, name)) return e->addr;
     return NULL;
@@ -753,6 +766,7 @@ void *shim_lookup(const char *name)
 
 void libsys_init(void)
 {
+    proc_init();
     env_init();
     posixfs_init();
     libc_extra_init();

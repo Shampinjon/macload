@@ -20,7 +20,7 @@ run_mac() {  # $1=macho, остальные — аргументы macload
 
 for src in tests/*.c; do
     t=$(basename "$src" .c)
-    case $t in crash|missing|chkstk|paths) continue;; esac
+    case $t in crash|missing|chkstk|paths|process) continue;; esac
     gcc -O1 -w -pthread -o "$W/$t.native" "$src" -lm || { bad "$t: нативная сборка"; continue; }
     exp=$(cd "$W" && MACLOAD_TEST=привет ./"$t.native" a "b c" "в"); expc=$?
     for v in "$t.macho" "$t.chained.macho"; do
@@ -33,13 +33,25 @@ for src in tests/*.c; do
     done
 done
 
+# Процессы: программа запускает сама себя по argv[0], поэтому кладём её
+# в рабочий каталог и вызываем по относительному пути (как .\prog в Windows)
+gcc -O1 -w -o "$W/process.native" tests/process.c && exp=$(cd "$W" && ./process.native); expc=$?
+for v in process.macho process.chained.macho; do
+    cp "$B/tests/$v" "$W/$v"
+    for flags in "" "-s"; do
+        got=$(cd "$W" && timeout 300 wine "$OLDPWD/$B/macload.exe" $flags "./$v" 2>"$W/err"); gotc=$?
+        if [ "$got" == "$exp" ] && [ $gotc == $expc ]; then ok "$v ${flags:-   }"
+        else bad "$v ${flags:-   } (код $gotc)"; diff <(echo "$exp") <(echo "$got") | head -10; cat "$W/err"; fi
+    done
+done
+
 # Падение: должен быть понятный отчёт с символом и код 128+SIGSEGV
 run_mac "$B/tests/crash.macho" >/dev/null; c=$?
 grep -qE "_(main|walk_bad_pointer)\+0x" "$W/err" && [ $c == 139 ] && ok "crash: отчёт '$(head -c 90 < <(grep macload "$W/err"))…'" || { bad "crash (код $c)"; cat "$W/err"; }
 
 # Нереализованная функция: заглушка называет её по имени
 out=$(run_mac "$B/tests/missing.chained.macho"); c=$?
-grep -q "нереализованная функция _fork" "$W/err" && [ "$out" == "до fork" ] && [ $c == 134 ] \
+grep -q "нереализованная функция _swapon" "$W/err" && [ "$out" == "до swapon" ] && [ $c == 134 ] \
     && ok "missing: $(grep -o 'нереализованная.*' "$W/err")" || { bad "missing (код $c)"; cat "$W/err"; }
 
 # Песочница путей macOS (корень — во временном каталоге)

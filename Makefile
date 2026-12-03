@@ -11,16 +11,32 @@ MACFLAGS  = -target x86_64-apple-macos11 -O1 -g0 -ffreestanding -nostdlibinc -is
 MACLDFLAGS = -arch x86_64 -platform_version macos 11.0 11.0 -L build -lSystem
 
 B = build
-SRC = src/main.c src/loader.c src/libsystem.c src/pthread.c src/libc_extra.c src/posixfs.c src/dyld.c src/update.c src/mac_printf.c src/thunks.S
+CSRC = src/main.c src/loader.c src/libsystem.c src/pthread.c src/libc_extra.c src/posixfs.c src/dyld.c \
+       src/process.c src/vmem.c src/update.c src/mac_printf.c
+SRC = $(CSRC) src/thunks.S
+OBJCOPY ?= x86_64-w64-mingw32-objcopy
+OBJS = $(patsubst src/%.c,$(B)/obj/%.o,$(CSRC)) $(B)/obj/thunks.o
 TESTS = $(basename $(notdir $(wildcard tests/*.c)))
 
 all: $(B)/macload.exe tests
 
-$(B)/macload.exe: $(SRC) src/*.h VERSION | $(B)
-	$(WINCC) $(WINFLAGS) -DMACLOAD_VERSION='"$(VERSION)"' -o $@ $(SRC) $(WINLIBS)
+# Глобальные переменные наших файлов — в отдельных секциях .mldata/.mlbss:
+# fork() копирует их в потомка (vmem.c). Адрес .exe фиксирован (без ASLR),
+# иначе у потомка переменные оказались бы в другом месте.
+$(B)/obj/%.o: src/%.c src/*.h VERSION | $(B)/obj
+	$(WINCC) $(WINFLAGS) -DMACLOAD_VERSION='"$(VERSION)"' -c -o $@ $<
+	$(OBJCOPY) --rename-section .data=.mldata --rename-section .bss=.mlbss,alloc $@
+$(B)/obj/thunks.o: src/thunks.S | $(B)/obj
+	$(WINCC) -c -o $@ $<
+$(B)/obj:
+	mkdir -p $@
 
-$(B)/libSystem.tbd: src/libsystem.c src/pthread.c src/libc_extra.c src/posixfs.c src/dyld.c tools/gen_tbd.sh | $(B)
-	tools/gen_tbd.sh "src/libsystem.c src/pthread.c src/libc_extra.c src/posixfs.c src/dyld.c" _fork > $@
+$(B)/macload.exe: $(OBJS) | $(B)
+	$(WINCC) -o $@ $(OBJS) $(WINLIBS) -Wl,--disable-dynamicbase,--disable-high-entropy-va
+
+TBD_SRC = src/libsystem.c src/pthread.c src/libc_extra.c src/posixfs.c src/dyld.c src/process.c
+$(B)/libSystem.tbd: $(TBD_SRC) tools/gen_tbd.sh | $(B)
+	tools/gen_tbd.sh "$(TBD_SRC)" _swapon > $@
 
 # Каждый тест — в двух форматах фиксапов: классический LC_DYLD_INFO и chained fixups
 tests: $(foreach t,$(TESTS),$(B)/tests/$(t).macho $(B)/tests/$(t).chained.macho) dylib-tests

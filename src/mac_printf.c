@@ -16,6 +16,7 @@
 #include <string.h>
 #include <stdint.h>
 #include "mac_printf.h"
+#include "loader.h"
 
 static uint64_t va_gp(sysv_va *ap)
 {
