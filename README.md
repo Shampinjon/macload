@@ -101,6 +101,11 @@ macload.exe --brew пакет         # установить сборку Homebr
 ссылки не создаёт. Скрипты с `#!/bin/sh` найдут интерпретатор только в песочнице:
 при желании скопируйте `root\usr\local\bin\bash` в `root\bin\bash` и `root\bin\sh`.
 
+Сборки Homebrew ссылаются и на библиотеки самой macOS (`/usr/lib/libz.1.dylib`, `libcurl`,
+`libexpat`, `libsqlite3`, `libedit`): на Mac они есть всегда, и Homebrew их не ставит. macload
+подставляет вместо них одноимённые пакеты Homebrew (`zlib`, `curl`, `expat`, `sqlite`, `libedit`),
+а `--brew` ставит их сам, если они нужны программе.
+
 Программы работают от имени обычного пользователя (uid 501, группа staff), а не root.
 
 ## Пути: песочница

@@ -482,7 +482,272 @@ SYSV static int m_mprotect(void *addr, size_t len, int prot)
 SYSV static int m_msync(void *a, size_t l, int f) { return 0; }
 SYSV static int m_madvise(void *a, size_t l, int f) { return 0; }
 
+/* ------------------------------------------------------------------ */
+/* Ещё понемногу: то, что зовёт git                                    */
+/* ------------------------------------------------------------------ */
+
+#include "mac_printf.h"
+
+/* fscanf: читаем строку и разбираем её (для «%d %s»-форматов этого хватает) */
+int impl_fscanf(uint64_t *regs, uint8_t *ovf)
+{
+    sysv_va va = { 2 * 8, 48, ovf, (uint8_t *)regs };
+    char line[4096];
+    if (!fgets(line, sizeof line, (FILE *)regs[0])) return -1;
+    return mac_vsscanf(line, (const char *)regs[1], &va);
+}
+int thunk_fscanf(void);
+SYSV static int m_vfscanf(FILE *f, const char *fmt, sysv_va *ap)
+{
+    char line[4096];
+    if (!fgets(line, sizeof line, f)) return -1;
+    return mac_vsscanf(line, fmt, ap);
+}
+
+SYSV static long long m_getdelim(char **line, size_t *cap, int delim, FILE *f)
+{
+    if (!line || !cap) { SET_ERRNO(22); return -1; }
+    size_t n = 0;
+    int c;
+    while ((c = fgetc(f)) != EOF) {
+        if (n + 2 > *cap || !*line) {
+            size_t nc = *cap ? *cap * 2 : 128;
+            while (nc < n + 2) nc *= 2;
+            char *p = realloc(*line, nc);
+            if (!p) { SET_ERRNO(12); return -1; }
+            *line = p; *cap = nc;
+        }
+        (*line)[n++] = (char)c;
+        if (c == delim) break;
+    }
+    if (!n) return -1;
+    (*line)[n] = 0;
+    return (long long)n;
+}
+SYSV static long long m_getline(char **line, size_t *cap, FILE *f) { return m_getdelim(line, cap, '\n', f); }
+
+SYSV static long long m_pread(int fd, void *buf, size_t n, long long off)
+{
+    long long saved = _lseeki64(fd, 0, SEEK_CUR);
+    if (saved < 0 || _lseeki64(fd, off, SEEK_SET) < 0) { SET_ERRNO(29); return -1; }   /* ESPIPE */
+    int r = _read(fd, buf, (unsigned)(n > 0x7fffffff ? 0x7fffffff : n));
+    _lseeki64(fd, saved, SEEK_SET);
+    if (r < 0) SET_ERRNO(5);
+    return r;
+}
+SYSV static long long m_pwrite(int fd, const void *buf, size_t n, long long off)
+{
+    long long saved = _lseeki64(fd, 0, SEEK_CUR);
+    if (saved < 0 || _lseeki64(fd, off, SEEK_SET) < 0) { SET_ERRNO(29); return -1; }
+    int r = _write(fd, buf, (unsigned)(n > 0x7fffffff ? 0x7fffffff : n));
+    _lseeki64(fd, saved, SEEK_SET);
+    if (r < 0) SET_ERRNO(5);
+    return r;
+}
+
+SYSV static FILE *m_freopen(const char *path, const char *mode, FILE *f)
+{
+    if (!path) return f;
+    wchar_t *w = path_to_win(path), *wm = u8_to_w(mode);
+    size_t l = wcslen(wm);
+    wchar_t m2[16];
+    swprintf(m2, 16, L"%ls%ls", wm, wcschr(wm, L'b') ? L"" : L"b");
+    (void)l;
+    FILE *r = _wfreopen(w, m2, f);
+    free(w); free(wm);
+    if (!r) SET_ERRNO(2);
+    return r;
+}
+SYSV static void m_setbuf(FILE *f, char *buf) { setvbuf(f, buf, buf ? _IOFBF : _IONBF, 1024); }
+SYSV static void m_setbuffer(FILE *f, char *buf, int size) { setvbuf(f, buf, buf ? _IOFBF : _IONBF, size); }
+SYSV static int m_setlinebuf(FILE *f) { return setvbuf(f, NULL, _IOLBF, 1024); }
+SYSV static void m_flockfile(FILE *f) { _lock_file(f); }
+SYSV static void m_funlockfile(FILE *f) { _unlock_file(f); }
+SYSV static int m_ftrylockfile(FILE *f) { _lock_file(f); return 0; }
+SYSV static int m_getpagesize(void) { return 4096; }
+SYSV static int m_pthread_setcancelstate(int st, int *old) { if (old) *old = 0; return 0; }
+SYSV static int m_pthread_setcanceltype(int t, int *old) { if (old) *old = 0; return 0; }
+
+SYSV static size_t m___strlcpy_chk(char *d, const char *s, size_t n, size_t dn)
+{
+    size_t l = strlen(s);
+    if (n) { size_t k = l < n - 1 ? l : n - 1; memcpy(d, s, k); d[k] = 0; }
+    return l;
+}
+SYSV static size_t m___strlcat_chk(char *d, const char *s, size_t n, size_t dn)
+{
+    size_t dl = strnlen(d, n), sl = strlen(s);
+    if (dl < n) { size_t k = sl < n - dl - 1 ? sl : n - dl - 1; memcpy(d + dl, s, k); d[dl + k] = 0; }
+    return dl + sl;
+}
+
+/* utime/utimes: время изменения файла */
+typedef struct { int64_t actime, modtime; } mac_utimbuf;
+static FILETIME unix_to_ft(int64_t sec, int64_t usec)
+{
+    ULONGLONG t = (ULONGLONG)(sec * 10000000LL + usec * 10 + 116444736000000000LL);
+    FILETIME ft = { (DWORD)t, (DWORD)(t >> 32) };
+    return ft;
+}
+static int set_times(const char *path, FILETIME *a, FILETIME *m)
+{
+    wchar_t *w = path_to_win(path);
+    HANDLE h = CreateFileW(w, FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    free(w);
+    if (h == INVALID_HANDLE_VALUE) { libsys_set_errno_from_win32(GetLastError()); return -1; }
+    BOOL ok = SetFileTime(h, NULL, a, m);
+    CloseHandle(h);
+    if (!ok) { SET_ERRNO(1); return -1; }
+    return 0;
+}
+SYSV static int m_utime(const char *path, const mac_utimbuf *t)
+{
+    FILETIME a, m;
+    if (t) { a = unix_to_ft(t->actime, 0); m = unix_to_ft(t->modtime, 0); }
+    else { GetSystemTimeAsFileTime(&a); m = a; }
+    return set_times(path, &a, &m);
+}
+SYSV static int m_utimes(const char *path, const mac_timeval *tv)
+{
+    FILETIME a, m;
+    if (tv) { a = unix_to_ft(tv[0].sec, tv[0].usec); m = unix_to_ft(tv[1].sec, tv[1].usec); }
+    else { GetSystemTimeAsFileTime(&a); m = a; }
+    return set_times(path, &a, &m);
+}
+
+/* statfs (вариант $INODE64) и statvfs */
+typedef struct {
+    uint32_t bsize; int32_t iosize;
+    uint64_t blocks, bfree, bavail, files, ffree;
+    int32_t fsid[2];
+    uint32_t owner, type, flags, fssubtype;
+    char fstypename[16], mntonname[1024], mntfromname[1024];
+    uint32_t flags_ext, reserved[7];
+} mac_statfs;
+typedef struct {
+    uint64_t bsize, frsize;
+    uint32_t blocks, bfree, bavail, files, ffree, favail;
+    uint64_t fsid, flag, namemax;
+} mac_statvfs;
+
+static int disk_space(const char *path, uint64_t *total, uint64_t *freeb, uint64_t *avail)
+{
+    wchar_t *w = path_to_win(path);
+    ULARGE_INTEGER a, t, f;
+    BOOL ok = GetDiskFreeSpaceExW(w, &a, &t, &f);
+    free(w);
+    if (!ok) { libsys_set_errno_from_win32(GetLastError()); return -1; }
+    *total = t.QuadPart; *freeb = f.QuadPart; *avail = a.QuadPart;
+    return 0;
+}
+SYSV static int m_statfs(const char *path, mac_statfs *s)
+{
+    uint64_t t, f, a;
+    if (disk_space(path, &t, &f, &a)) return -1;
+    memset(s, 0, sizeof *s);
+    s->bsize = 4096; s->iosize = 1 << 20;
+    s->blocks = t / 4096; s->bfree = f / 4096; s->bavail = a / 4096;
+    s->files = 1 << 30; s->ffree = 1 << 29;
+    s->owner = 501; s->type = 0x1a;
+    strcpy(s->fstypename, "apfs");
+    strcpy(s->mntonname, "/");
+    strcpy(s->mntfromname, "/dev/disk1s1");
+    return 0;
+}
+SYSV static int m_fstatfs(int fd, mac_statfs *s) { return m_statfs("/", s); }
+SYSV static int m_statvfs(const char *path, mac_statvfs *s)
+{
+    uint64_t t, f, a;
+    if (disk_space(path, &t, &f, &a)) return -1;
+    memset(s, 0, sizeof *s);
+    s->bsize = s->frsize = 4096;
+    uint64_t bl = t / 4096, bf = f / 4096, ba = a / 4096;
+    s->blocks = bl > 0xffffffffu ? 0xffffffffu : (uint32_t)bl;
+    s->bfree = bf > 0xffffffffu ? 0xffffffffu : (uint32_t)bf;
+    s->bavail = ba > 0xffffffffu ? 0xffffffffu : (uint32_t)ba;
+    s->files = s->ffree = s->favail = 1u << 29;
+    s->namemax = 255;
+    return 0;
+}
+SYSV static int m_fstatvfs(int fd, mac_statvfs *s) { return m_statvfs("/", s); }
+
+/* sysctl: несколько популярных вопросов о системе */
+static int sysctl_out(void *old, size_t *oldlen, const void *val, size_t n)
+{
+    if (!oldlen) return 0;
+    if (!old) { *oldlen = n; return 0; }
+    if (*oldlen < n) { *oldlen = n; SET_ERRNO(12); return -1; }
+    memcpy(old, val, n);
+    *oldlen = n;
+    return 0;
+}
+static int sysctl_query(const char *name, void *old, size_t *oldlen)
+{
+    SYSTEM_INFO si;
+    GetSystemInfo(&si);
+    int32_t i32;
+    int64_t i64;
+    if (!strcmp(name, "hw.ncpu") || !strcmp(name, "hw.activecpu") || !strcmp(name, "hw.logicalcpu") ||
+        !strcmp(name, "hw.physicalcpu")) { i32 = (int32_t)si.dwNumberOfProcessors; return sysctl_out(old, oldlen, &i32, 4); }
+    if (!strcmp(name, "hw.memsize")) {
+        MEMORYSTATUSEX ms;
+        memset(&ms, 0, sizeof ms);
+        ms.dwLength = sizeof ms;
+        GlobalMemoryStatusEx(&ms);
+        i64 = (int64_t)ms.ullTotalPhys;
+        return sysctl_out(old, oldlen, &i64, 8);
+    }
+    if (!strcmp(name, "hw.pagesize")) { i32 = 4096; return sysctl_out(old, oldlen, &i32, 4); }
+    if (!strcmp(name, "kern.argmax")) { i32 = 1 << 20; return sysctl_out(old, oldlen, &i32, 4); }
+    if (!strcmp(name, "kern.osrelease")) return sysctl_out(old, oldlen, "23.0.0", 7);
+    if (!strcmp(name, "kern.ostype")) return sysctl_out(old, oldlen, "Darwin", 7);
+    if (!strcmp(name, "kern.osproductversion")) return sysctl_out(old, oldlen, "14.0", 5);
+    if (!strcmp(name, "hw.machine")) return sysctl_out(old, oldlen, "x86_64", 7);
+    if (!strcmp(name, "kern.hostname")) {
+        char h[256];
+        m_gethostname(h, sizeof h);
+        return sysctl_out(old, oldlen, h, strlen(h) + 1);
+    }
+    if (!strcmp(name, "sysctl.proc_translated")) { i32 = 0; return sysctl_out(old, oldlen, &i32, 4); }
+    SET_ERRNO(2);
+    return -1;
+}
+SYSV static int m_sysctlbyname(const char *name, void *old, size_t *oldlen, const void *nv, size_t nl)
+{
+    return sysctl_query(name, old, oldlen);
+}
+SYSV static int m_sysctl(const int *mib, unsigned n, void *old, size_t *oldlen, const void *nv, size_t nl)
+{
+    if (n < 2) { SET_ERRNO(22); return -1; }
+    const char *name = NULL;
+    if (mib[0] == 6) {          /* CTL_HW */
+        switch (mib[1]) { case 3: name = "hw.ncpu"; break; case 24: name = "hw.memsize"; break;
+                          case 7: name = "hw.pagesize"; break; case 1: name = "hw.machine"; break; }
+    } else if (mib[0] == 1) {   /* CTL_KERN */
+        switch (mib[1]) { case 1: name = "kern.ostype"; break; case 2: name = "kern.osrelease"; break;
+                          case 8: name = "kern.argmax"; break; case 10: name = "kern.hostname"; break; }
+    }
+    if (!name) { SET_ERRNO(2); return -1; }
+    return sysctl_query(name, old, oldlen);
+}
+
 #define F(sym, fn) { #sym, (void *)(fn) }
+const struct shim_entry unix_shims2[] = {
+    F(_fscanf, thunk_fscanf), F(_vfscanf, m_vfscanf), F(_getdelim, m_getdelim), F(_getline, m_getline),
+    F(_pread, m_pread), F(_pwrite, m_pwrite), F(_freopen, m_freopen), F(_setbuf, m_setbuf),
+    F(_setbuffer, m_setbuffer), F(_setlinebuf, m_setlinebuf),
+    F(_flockfile, m_flockfile), F(_funlockfile, m_funlockfile), F(_ftrylockfile, m_ftrylockfile),
+    F(_getpagesize, m_getpagesize), F(_pthread_setcancelstate, m_pthread_setcancelstate),
+    F(_pthread_setcanceltype, m_pthread_setcanceltype),
+    F(___strlcpy_chk, m___strlcpy_chk), F(___strlcat_chk, m___strlcat_chk),
+    F(_utime, m_utime), F(_utimes, m_utimes),
+    F(_statfs$INODE64, m_statfs), F(_fstatfs$INODE64, m_fstatfs), F(_statfs, m_statfs), F(_fstatfs, m_fstatfs),
+    F(_statvfs, m_statvfs), F(_fstatvfs, m_fstatvfs),
+    F(_sysctl, m_sysctl), F(_sysctlbyname, m_sysctlbyname),
+    { NULL, NULL }
+};
+
 const struct shim_entry unix_shims[] = {
     F(_strtoimax, m_strtoimax), F(_strtoumax, m_strtoumax), F(_strtold, m_strtold),
     F(_frexpl, m_frexpl), F(_ldexpl, m_ldexpl), F(_imaxdiv, m_imaxdiv),
@@ -508,6 +773,6 @@ const struct shim_entry unix_shims[] = {
     F(_getaddrinfo, m_getaddrinfo), F(_freeaddrinfo, m_freeaddrinfo), F(_gai_strerror, m_gai_strerror),
     F(_tsearch, m_tsearch), F(_tfind, m_tfind), F(_tdelete, m_tdelete), F(_twalk, m_twalk),
     F(_mmap, m_mmap), F(_munmap, m_munmap), F(_mprotect, m_mprotect), F(_msync, m_msync),
-    F(_madvise, m_madvise),
+    F(_madvise, m_madvise), F(_posix_madvise, m_madvise),
     { NULL, NULL }
 };

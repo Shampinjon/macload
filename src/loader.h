@@ -129,6 +129,7 @@ void  dyld_run_initializers(int argc, char **argv, char **envp, char **apple);
 void *dyld_resolve(macho_image *img, int ord, const char *sym, int weak_import);
 void *dyld_lookup(macho_image *img, int ord, const char *sym);
 int   dyld_is_hle(const char *install_name);
+const char *dyld_alias_package(const char *system_dylib);
 const char *dyld_symbolize(uint64_t addr, uint64_t *off, const char **image);
 void  dyld_dump(const char *path);
 extern macho_image *g_main_image;
@@ -204,7 +205,7 @@ uint32_t sig_blocked_mask(void);
 void *sig_event(void);
 
 /* tty.c, unix.c, wchar.c, regex.c, iconv.c */
-extern const struct shim_entry tty_shims[], unix_shims[], wchar_shims[], regex_shims[], iconv_shims[];
+extern const struct shim_entry tty_shims[], unix_shims[], unix_shims2[], wchar_shims[], regex_shims[], iconv_shims[];
 void  tty_init(void);
 void  tty_restore(void);
 int   tty_read(int fd, void *buf, unsigned n);

@@ -271,3 +271,5 @@ m_siglongjmp:
     fldcw   68(%rdi)
     movq    48(%rdi), %rsp
     jmpq    *56(%rdi)
+
+SYSV_VARIADIC thunk_fscanf, impl_fscanf

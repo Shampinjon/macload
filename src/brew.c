@@ -526,6 +526,12 @@ static int cmp_tags_desc(const void *a, const void *b)
 
 typedef struct { char tag[64]; char digest[72]; char *tab; char osver[64]; } bottle_t;
 
+static double os_ver_num(const char *s)       /* «macOS 14.8» -> 14.8 */
+{
+    while (*s && (*s < '0' || *s > '9')) s++;
+    return atof(s);
+}
+
 static int try_tag(const char *repo, const char *tag, const char *token, bottle_t *b)
 {
     char url[768];
@@ -538,7 +544,8 @@ static int try_tag(const char *repo, const char *tag, const char *token, bottle_
         const char *arch = json_str(pl, "architecture"), *os = json_str(pl, "os");
         const char *osv = json_str(pl, "os.version"), *dig = json_str(an, "sh.brew.bottle.digest");
         if (!arch || !os || !dig || strcmp(arch, "amd64") || strcmp(os, "darwin")) continue;
-        if (found && osv && strcmp(osv, b->osver) <= 0) continue;    /* берём самую новую macOS */
+        /* берём сборку под самую старую macOS: она зовёт меньше новых функций */
+        if (found && osv && os_ver_num(osv) >= os_ver_num(b->osver)) continue;
         snprintf(b->tag, sizeof b->tag, "%s", tag);
         snprintf(b->digest, sizeof b->digest, "%s", dig);
         snprintf(b->osver, sizeof b->osver, "%s", osv ? osv : "macOS");
@@ -572,13 +579,75 @@ static int find_bottle(const char *repo, const char *version, const char *token,
 }
 
 /* ------------------------------------------------------------------ */
+/* Системные библиотеки macOS, которых нет в песочнице                 */
+/* ------------------------------------------------------------------ */
+/*
+ * Сборки Homebrew ссылаются на библиотеки самой macOS: /usr/lib/libz.1.dylib,
+ * libcurl, libexpat… Homebrew их не ставит — на Mac они есть всегда. Ищем
+ * такие ссылки во всех Mach-O пакета и ставим пакеты-замены (dyld.c их найдёт).
+ */
+static void scan_macho(const wchar_t *path, char ***names, int *n)
+{
+    HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    if (h == INVALID_HANDLE_VALUE) return;
+    uint8_t head[32];
+    DWORD got = 0;
+    ReadFile(h, head, 32, &got, NULL);
+    uint32_t magic = got >= 32 ? *(uint32_t *)head : 0;
+    if (magic != 0xfeedfacf) { CloseHandle(h); return; }
+    uint32_t ncmds = *(uint32_t *)(head + 16), sizeofcmds = *(uint32_t *)(head + 20);
+    if (sizeofcmds > (1u << 20)) { CloseHandle(h); return; }
+    uint8_t *lc = malloc(sizeofcmds);
+    ReadFile(h, lc, sizeofcmds, &got, NULL);
+    CloseHandle(h);
+    uint32_t off = 0;
+    for (uint32_t i = 0; i < ncmds && off + 8 <= got; i++) {
+        uint32_t cmd = *(uint32_t *)(lc + off), sz = *(uint32_t *)(lc + off + 4);
+        if (sz < 8 || off + sz > got) break;
+        if (cmd == 0xc || cmd == 0x80000018 || cmd == 0x8000001f || cmd == 0x20 || cmd == 0x80000023) {
+            uint32_t no = *(uint32_t *)(lc + off + 8);
+            if (no < sz) {
+                char name[512];
+                snprintf(name, sizeof name, "%.*s", (int)(sz - no), (const char *)lc + off + no);
+                if (dyld_alias_package(name)) {
+                    int dup = 0;
+                    for (int k = 0; k < *n; k++) if (!strcmp((*names)[k], name)) dup = 1;
+                    if (!dup) { *names = realloc(*names, sizeof(char *) * (size_t)(*n + 1)); (*names)[(*n)++] = strdup(name); }
+                }
+            }
+        }
+        off += sz;
+    }
+    free(lc);
+}
+
+static void scan_tree(const wchar_t *dir, char ***names, int *n, int depth)
+{
+    if (depth > 8) return;
+    wchar_t pat[MAX_PATH * 2];
+    swprintf(pat, MAX_PATH * 2, L"%ls\\*", dir);
+    WIN32_FIND_DATAW fd;
+    HANDLE f = FindFirstFileW(pat, &fd);
+    if (f == INVALID_HANDLE_VALUE) return;
+    do {
+        if (!wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L"..")) continue;
+        wchar_t p[MAX_PATH * 2];
+        swprintf(p, MAX_PATH * 2, L"%ls\\%ls", dir, fd.cFileName);
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+            if (wcscmp(fd.cFileName, L"share") && wcscmp(fd.cFileName, L"include")) scan_tree(p, names, n, depth + 1);
+        } else if (fd.nFileSizeLow >= 4096 || fd.nFileSizeHigh) scan_macho(p, names, n);
+    } while (FindNextFileW(f, &fd));
+    FindClose(f);
+}
+
+/* ------------------------------------------------------------------ */
 /* Установка                                                           */
 /* ------------------------------------------------------------------ */
 
 static char *g_done[256];
 static int g_ndone, g_errors;
 
-static int install_one(const char *name, const char *version)
+static int install_one(const char *name, const char *version, int top)
 {
     for (int i = 0; i < g_ndone; i++) if (!strcmp(g_done[i], name)) return 0;
     if (g_ndone < 256) g_done[g_ndone++] = strdup(name);
@@ -681,16 +750,35 @@ static int install_one(const char *name, const char *version)
     for (int i = 0; deps && deps->t == J_ARR && i < deps->n; i++) {
         const char *dn = json_str(deps->items[i], "full_name");
         const char *dv = json_str(deps->items[i], "pkg_version");
-        if (dn) install_one(dn, dv);
+        if (dn) install_one(dn, dv, 0);
     }
     free(b.tab);
+
+    /* замены системных библиотек macOS */
+    char **sys = NULL;
+    int nsys = 0;
+    if (top) scan_tree(dest, &sys, &nsys, 0);         /* сам пакет — целиком */
+    else {                                           /* зависимость — только её библиотеки */
+        wchar_t lib[MAX_PATH * 2];
+        swprintf(lib, MAX_PATH * 2, L"%ls\\lib", dest);
+        scan_tree(lib, &sys, &nsys, 7);
+    }
+    for (int i = 0; i < nsys; i++) {
+        const char *pkg = dyld_alias_package(sys[i]);
+        int have = 0;
+        for (int k = 0; k < g_ndone; k++) if (!strcmp(g_done[k], pkg)) have = 1;
+        if (!have) printf("   %s нужна %s — в песочнице её заменит пакет %s\n", name, sys[i], pkg);
+        install_one(pkg, NULL, 0);
+        free(sys[i]);
+    }
+    free(sys);
     return 0;
 }
 
 int brew_install(const char *package)
 {
     g_errors = 0;
-    install_one(package, NULL);
+    install_one(package, NULL, 1);
     if (g_errors) {
         fprintf(stderr, "macload: не всё установилось (ошибок: %d)\n", g_errors);
         return 1;

@@ -788,7 +788,7 @@ static void *shim_lookup_exact(const char *name)
     for (const struct shim_entry *e = posixfs_shims; e->name; e++)
         if (!strcmp(e->name, name)) return e->addr;
     const struct shim_entry *const more[] = {
-        process_shims, signal_shims, tty_shims, unix_shims, wchar_shims, regex_shims, iconv_shims
+        process_shims, signal_shims, tty_shims, unix_shims, unix_shims2, wchar_shims, regex_shims, iconv_shims
     };
     for (size_t t = 0; t < sizeof more / sizeof more[0]; t++)
         for (const struct shim_entry *e = more[t]; e->name; e++)

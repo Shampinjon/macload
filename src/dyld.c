@@ -129,11 +129,23 @@ static wchar_t *find_dylib_real(const char *name, macho_image *loader);
 
 /* Системные библиотеки macOS, которых у нас нет, но есть совместимая замена
  * из Homebrew или MacPorts: ищем замену, если оригинала нет. */
-static const char *const g_aliases[][4] = {
+static const struct { const char *sys, *pkg, *leaf; } g_aliases[] = {
     /* ncurses 5.7 от Apple -> ncursesw 6: те же функции terminfo/termcap */
-    { "/usr/lib/libncurses.5.4.dylib", "/usr/local/opt/ncurses/lib/libncursesw.6.dylib",
-      "/opt/local/lib/libncursesw.6.dylib", "libncursesw.6.dylib" },
+    { "/usr/lib/libncurses.5.4.dylib", "ncurses", "libncursesw.6.dylib" },
+    { "/usr/lib/libz.1.dylib", "zlib", "libz.1.dylib" },
+    { "/usr/lib/libcurl.4.dylib", "curl", "libcurl.4.dylib" },
+    { "/usr/lib/libexpat.1.dylib", "expat", "libexpat.1.dylib" },
+    { "/usr/lib/libsqlite3.dylib", "sqlite", "libsqlite3.dylib" },
+    { "/usr/lib/libedit.3.dylib", "libedit", "libedit.0.dylib" },
 };
+
+/* Пакет Homebrew, заменяющий системную библиотеку macOS (NULL — нет такого) */
+const char *dyld_alias_package(const char *name)
+{
+    for (size_t i = 0; i < sizeof g_aliases / sizeof g_aliases[0]; i++)
+        if (!strcmp(name, g_aliases[i].sys)) return g_aliases[i].pkg;
+    return NULL;
+}
 
 /* Сборки Homebrew хранят пути с заготовками, которые `brew` заменяет при установке.
  * Делаем ту же замену; префикс Homebrew на Intel-маках — /usr/local. */
@@ -155,9 +167,13 @@ static wchar_t *find_dylib(const char *name, macho_image *loader)
     wchar_t *w = find_dylib_real(name, loader);
     if (w) return w;
     for (size_t i = 0; i < sizeof g_aliases / sizeof g_aliases[0]; i++) {
-        if (strcmp(name, g_aliases[i][0])) continue;
-        for (int k = 1; k < 4 && !w; k++) w = find_dylib_real(g_aliases[i][k], loader);
-        if (w) LOG("%s нет — используем замену %s\n", name, g_aliases[i][1]);
+        if (strcmp(name, g_aliases[i].sys)) continue;
+        char cand[3][256];
+        snprintf(cand[0], 256, "/usr/local/opt/%s/lib/%s", g_aliases[i].pkg, g_aliases[i].leaf);
+        snprintf(cand[1], 256, "/opt/local/lib/%s", g_aliases[i].leaf);
+        snprintf(cand[2], 256, "%s", g_aliases[i].leaf);
+        for (int k = 0; k < 3 && !w; k++) w = find_dylib_real(cand[k], loader);
+        if (w) LOG("%s нет — используем замену %s\n", name, cand[0]);
     }
     return w;
 }
@@ -245,8 +261,9 @@ static macho_image *load_image(const wchar_t *wpath, macho_image *parent, int st
             snprintf(g_load_error, sizeof g_load_error,
                      "Library not loaded: %s\n  Referenced from: %s\n"
                      "  Положите библиотеку рядом с программой или в песочницу macload по её пути\n"
-                     "  (абсолютный путь /x/y.dylib -> папка root\\x\\y.dylib), либо укажите DYLD_LIBRARY_PATH.",
-                     name, who);
+                     "  (абсолютный путь /x/y.dylib -> папка root\\x\\y.dylib), либо укажите DYLD_LIBRARY_PATH.%s%s",
+                     name, who, dyld_alias_package(name) ? "\n  Замена есть в Homebrew: macload --brew " : "",
+                     dyld_alias_package(name) ? dyld_alias_package(name) : "");
             free(who);
             if (strict) return NULL;
             continue;
@@ -278,6 +295,8 @@ macho_image *dyld_load_main(const char *path)
             fprintf(stderr, "macload: Library not loaded: %s\n"
                             "  Положите библиотеку рядом с программой или в песочницу macload по её пути\n"
                             "  (абсолютный путь /x/y.dylib -> папка root\\x\\y.dylib), либо укажите DYLD_LIBRARY_PATH.\n", name);
+            if (dyld_alias_package(name))
+                fprintf(stderr, "  Замена есть в Homebrew: macload --brew %s\n", dyld_alias_package(name));
             return NULL;
         }
         macho_image *dep = load_image(w, im, 1, 1);
