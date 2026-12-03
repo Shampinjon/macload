@@ -49,6 +49,54 @@ SYSV_VARIADIC thunk_sprintf_chk,  impl_sprintf_chk
 SYSV_VARIADIC thunk_snprintf_chk, impl_snprintf_chk
 
 /*
+ * tlv_get_addr: адрес TLS-переменной текущего потока.
+ * rdi = дескриптор, результат в rax. Особое соглашение Darwin:
+ * вызывающий код рассчитывает, что сохранятся ВСЕ регистры, кроме rax
+ * (clang не сохраняет вокруг этого вызова даже rcx/rdx/rsi/r8-r11).
+ * Поэтому сохраняем всё сами и зовём обычную Win64-функцию tlv_lookup.
+ */
+    .globl  m_tlv_get_addr
+    .p2align 4
+m_tlv_get_addr:
+    pushq   %rcx
+    pushq   %rdx
+    pushq   %rsi
+    pushq   %rdi
+    pushq   %r8
+    pushq   %r9
+    pushq   %r10
+    pushq   %r11                    /* 8 push: rsp ≡ 8 (mod 16)              */
+    subq    $168, %rsp              /* 32 shadow + 8×16 XMM + 8 выравнивание  */
+    movdqa  %xmm0, 32(%rsp)
+    movdqa  %xmm1, 48(%rsp)
+    movdqa  %xmm2, 64(%rsp)
+    movdqa  %xmm3, 80(%rsp)
+    movdqa  %xmm4, 96(%rsp)
+    movdqa  %xmm5, 112(%rsp)
+    movdqa  %xmm6, 128(%rsp)
+    movdqa  %xmm7, 144(%rsp)
+    movq    %rdi, %rcx              /* Win64: первый аргумент в rcx */
+    call    tlv_lookup
+    movdqa  32(%rsp), %xmm0
+    movdqa  48(%rsp), %xmm1
+    movdqa  64(%rsp), %xmm2
+    movdqa  80(%rsp), %xmm3
+    movdqa  96(%rsp), %xmm4
+    movdqa  112(%rsp), %xmm5
+    movdqa  128(%rsp), %xmm6
+    movdqa  144(%rsp), %xmm7
+    addq    $168, %rsp
+    popq    %r11
+    popq    %r10
+    popq    %r9
+    popq    %r8
+    popq    %rdi
+    popq    %rsi
+    popq    %rdx
+    popq    %rcx
+    ret
+
+/*
  * ___chkstk_darwin: clang на macOS вызывает его для кадров > 4 КБ.
  * rax = размер кадра. Нужно «потрогать» каждую страницу стека сверху вниз,
  * не меняя ни одного регистра и не сдвигая rsp (в отличие от __chkstk Windows).

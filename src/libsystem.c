@@ -697,6 +697,8 @@ void *shim_lookup(const char *name)
 {
     for (size_t i = 0; i < sizeof shims / sizeof shims[0]; i++)
         if (!strcmp(shims[i].name, name)) return shims[i].addr;
+    for (const struct shim_entry *e = pthread_shims; e->name; e++)
+        if (!strcmp(e->name, name)) return e->addr;
     return NULL;
 }
 

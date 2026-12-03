@@ -19,7 +19,7 @@ run_mac() {  # $1=macho, остальные — аргументы macload
 for src in tests/*.c; do
     t=$(basename "$src" .c)
     case $t in crash|missing|chkstk) continue;; esac
-    gcc -O1 -w -o "$W/$t.native" "$src" -lm || { bad "$t: нативная сборка"; continue; }
+    gcc -O1 -w -pthread -o "$W/$t.native" "$src" -lm || { bad "$t: нативная сборка"; continue; }
     exp=$(cd "$W" && MACLOAD_TEST=привет ./"$t.native" a "b c" "в"); expc=$?
     for v in "$t.macho" "$t.chained.macho"; do
         for flags in "" "-s"; do

@@ -10,7 +10,7 @@ MACFLAGS  = -target x86_64-apple-macos11 -O1 -g0 -ffreestanding -nostdlibinc -is
 MACLDFLAGS = -arch x86_64 -platform_version macos 11.0 11.0 -L build -lSystem
 
 B = build
-SRC = src/main.c src/loader.c src/libsystem.c src/mac_printf.c src/thunks.S
+SRC = src/main.c src/loader.c src/libsystem.c src/pthread.c src/mac_printf.c src/thunks.S
 TESTS = $(basename $(notdir $(wildcard tests/*.c)))
 
 all: $(B)/macload.exe tests
@@ -18,8 +18,8 @@ all: $(B)/macload.exe tests
 $(B)/macload.exe: $(SRC) src/*.h | $(B)
 	$(WINCC) $(WINFLAGS) -o $@ $(SRC) $(WINLIBS)
 
-$(B)/libSystem.tbd: src/libsystem.c tools/gen_tbd.sh | $(B)
-	tools/gen_tbd.sh src/libsystem.c _fork > $@
+$(B)/libSystem.tbd: src/libsystem.c src/pthread.c tools/gen_tbd.sh | $(B)
+	tools/gen_tbd.sh "src/libsystem.c src/pthread.c" _fork > $@
 
 # Каждый тест — в двух форматах фиксапов: классический LC_DYLD_INFO и chained fixups
 tests: $(foreach t,$(TESTS),$(B)/tests/$(t).macho $(B)/tests/$(t).chained.macho)

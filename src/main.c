@@ -153,6 +153,7 @@ int main(void)
 
     if (macho_map(&g_img) < 0) return 1;
     if (macho_fixup(&g_img) < 0) return 1;
+    if (macho_setup_tlv(&g_img) < 0) return 1;
     if (macho_protect(&g_img) < 0) return 1;
     libsys_init();
     SetUnhandledExceptionFilter(crash_handler);

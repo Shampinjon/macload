@@ -575,6 +575,52 @@ int macho_protect(macho_image *img)
     return 0;
 }
 
+/*
+ * TLS: собираем шаблон из __thread_data/__thread_bss и подменяем в каждом
+ * дескрипторе __thread_vars thunk (_tlv_bootstrap) на наш tlv_get_addr,
+ * а key — на номер образа. offset в дескрипторе отсчитывается от начала
+ * шаблона и остаётся как есть.
+ */
+int macho_setup_tlv(macho_image *img)
+{
+    uint64_t lo = UINT64_MAX, hi = 0, align = 1;
+    int ndesc = 0;
+    for (int i = 0; i < img->nsegs; i++) {
+        macho_seg *s = &img->segs[i];
+        for (uint32_t j = 0; j < s->nsects; j++) {
+            const struct section_64 *sec = &s->sects[j];
+            uint32_t type = sec->flags & SECTION_TYPE;
+            if (type == S_THREAD_LOCAL_REGULAR || type == S_THREAD_LOCAL_ZEROFILL) {
+                if (sec->addr < lo) lo = sec->addr;
+                if (sec->addr + sec->size > hi) hi = sec->addr + sec->size;
+                if (sec->align < 16 && (1ull << sec->align) > align) align = 1ull << sec->align;
+            } else if (type == S_THREAD_LOCAL_VARIABLES) {
+                ndesc += (int)(sec->size / 24);
+            }
+        }
+    }
+    if (!ndesc) return 0;
+    if (lo > hi) lo = hi = img->vm_lo;          /* переменные есть, шаблона нет */
+    int key = tlv_register(host(img, lo), hi - lo, align);
+    if (key < 0) return -1;
+    LOG("TLS: %d переменных, шаблон %llu байт (выравнивание %llu)\n", ndesc,
+        (unsigned long long)(hi - lo), (unsigned long long)align);
+
+    for (int i = 0; i < img->nsegs; i++) {
+        macho_seg *s = &img->segs[i];
+        for (uint32_t j = 0; j < s->nsects; j++) {
+            const struct section_64 *sec = &s->sects[j];
+            if ((sec->flags & SECTION_TYPE) != S_THREAD_LOCAL_VARIABLES) continue;
+            uint64_t *d = host(img, sec->addr);
+            for (uint64_t k = 0; k < sec->size / 24; k++) {
+                d[k * 3 + 0] = (uint64_t)(uintptr_t)m_tlv_get_addr;
+                d[k * 3 + 1] = (uint64_t)key;
+            }
+        }
+    }
+    return 0;
+}
+
 void *macho_entry(macho_image *img)
 {
     for (int i = 0; i < img->nsegs; i++) {

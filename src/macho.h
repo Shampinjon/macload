@@ -78,6 +78,9 @@ struct section_64 {
 #define S_MOD_INIT_FUNC_POINTERS   0x9
 #define S_MOD_TERM_FUNC_POINTERS   0xa
 #define S_INIT_FUNC_OFFSETS        0x16
+#define S_THREAD_LOCAL_REGULAR     0x11   /* __thread_data: шаблон TLS        */
+#define S_THREAD_LOCAL_ZEROFILL    0x12   /* __thread_bss                     */
+#define S_THREAD_LOCAL_VARIABLES   0x13   /* __thread_vars: дескрипторы       */
 
 struct dylib_command {
     uint32_t cmd, cmdsize;

@@ -24,4 +24,8 @@ pid_t   getpid(void);
 unsigned sleep(unsigned);
 int     usleep(unsigned);
 void    _exit(int) __attribute__((noreturn));
+long    sysconf(int);
+#define _SC_PAGESIZE          29
+#define _SC_NPROCESSORS_CONF  57
+#define _SC_NPROCESSORS_ONLN  58
 #endif
