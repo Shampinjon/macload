@@ -125,9 +125,16 @@ int macho_parse(macho_image *img, const char *path)
 {
     memset(img, 0, sizeof(*img));
 
+    /* Путь к программе приходит из командной строки Windows — пробуем его как есть,
+     * а если такого файла нет и путь вида /opt/local/bin/x — через отображение путей macOS. */
     wchar_t *wpath = u8_to_w(path);
     FILE *f = _wfopen(wpath, L"rb");
     free(wpath);
+    if (!f && path[0] == '/') {
+        wpath = path_to_win(path);
+        f = _wfopen(wpath, L"rb");
+        free(wpath);
+    }
     if (!f) { fprintf(stderr, "macload: не открыть %s\n", path); return -1; }
     fseek(f, 0, SEEK_END);
     long long sz = _ftelli64(f);

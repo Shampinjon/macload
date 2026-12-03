@@ -1,0 +1,600 @@
+/*
+ * posixfs.c — пути macOS поверх файловой системы Windows и работа с каталогами.
+ *
+ * Отображение путей (в обе стороны):
+ *   /Users/...            <-> C:\Users\...          (родитель %USERPROFILE%)
+ *   /Volumes/X/...        <-> X:\...                (другие диски, как в macOS)
+ *   /tmp, /private/tmp,
+ *   /var/tmp              ->  <корень>\tmp
+ *   /dev/null, /dev/tty   ->  NUL, CON
+ *   /остальное            <-> <корень>\остальное    (корень: MACLOAD_ROOT или root\ рядом с macload.exe)
+ *   C:\..., \\server\...  ->  как есть (пути, которые пользователь передал из Windows)
+ *   относительные пути    ->  как есть
+ * Абсолютные POSIX-пути сначала нормализуются (".", "..", "//"), поэтому
+ * "/../../x" — это "/x", и за пределы корня не выйти.
+ */
+#include <windows.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <wchar.h>
+#include <ctype.h>
+#include "loader.h"
+
+int  *libsys_errno_ptr(void);
+void  libsys_set_errno_from_win32(DWORD err);
+int   libsys_setenv_default(const char *name, const char *value);
+#define SET_ERRNO(e) (*libsys_errno_ptr() = (e))
+
+#define M_ENOENT   2
+#define M_EBADF    9
+#define M_ENOMEM   12
+#define M_EACCES   13
+#define M_EEXIST   17
+#define M_ENOTDIR  20
+#define M_EINVAL   22
+#define M_ERANGE   34
+
+/* ------------------------------------------------------------------ */
+/* Корень и известные каталоги                                         */
+/* ------------------------------------------------------------------ */
+
+static wchar_t g_root[MAX_PATH];       /* без завершающего '\' */
+static wchar_t g_users[MAX_PATH];      /* C:\Users             */
+static char    g_user[256] = "user";
+static INIT_ONCE g_once = INIT_ONCE_STATIC_INIT;
+
+static void make_dirs(const wchar_t *path)
+{
+    wchar_t buf[MAX_PATH * 2];
+    wcsncpy(buf, path, MAX_PATH * 2 - 1);
+    buf[MAX_PATH * 2 - 1] = 0;
+    for (wchar_t *p = buf + 3; *p; p++) {
+        if (*p == L'\\') { *p = 0; CreateDirectoryW(buf, NULL); *p = L'\\'; }
+    }
+    CreateDirectoryW(buf, NULL);
+}
+
+static BOOL CALLBACK init_paths(PINIT_ONCE o, PVOID p, PVOID *c)
+{
+    (void)o; (void)p; (void)c;
+    const char *env = getenv("MACLOAD_ROOT");
+    if (env && *env) {
+        wchar_t *w = u8_to_w(env);
+        GetFullPathNameW(w, MAX_PATH, g_root, NULL);
+        free(w);
+    } else {
+        GetModuleFileNameW(NULL, g_root, MAX_PATH);
+        wchar_t *slash = wcsrchr(g_root, L'\\');
+        if (slash) wcscpy(slash + 1, L"root");
+    }
+    size_t n = wcslen(g_root);
+    while (n > 3 && (g_root[n - 1] == L'\\' || g_root[n - 1] == L'/')) g_root[--n] = 0;
+
+    wchar_t prof[MAX_PATH];
+    DWORD pn = GetEnvironmentVariableW(L"USERPROFILE", prof, MAX_PATH);
+    if (pn && pn < MAX_PATH) {
+        wcscpy(g_users, prof);
+        wchar_t *slash = wcsrchr(g_users, L'\\');
+        if (slash) {
+            char *u = w_to_u8(slash + 1);
+            snprintf(g_user, sizeof g_user, "%s", u);
+            free(u);
+            *slash = 0;
+        }
+    } else {
+        wcscpy(g_users, L"C:\\Users");
+    }
+    return TRUE;
+}
+
+static void paths_init(void) { InitOnceExecuteOnce(&g_once, init_paths, NULL, NULL); }
+
+/* ------------------------------------------------------------------ */
+/* POSIX -> Windows                                                    */
+/* ------------------------------------------------------------------ */
+
+/* Лексическая нормализация абсолютного пути: результат начинается с '/' */
+static char *normalize_abs(const char *path)
+{
+    size_t len = strlen(path);
+    char *out = malloc(len + 2), *o = out;
+    *o++ = '/';
+    const char *p = path;
+    while (*p) {
+        while (*p == '/' || *p == '\\') p++;
+        if (!*p) break;
+        const char *s = p;
+        while (*p && *p != '/' && *p != '\\') p++;
+        size_t n = (size_t)(p - s);
+        if (n == 1 && s[0] == '.') continue;
+        if (n == 2 && s[0] == '.' && s[1] == '.') {
+            if (o > out + 1) { o--; while (o > out + 1 && o[-1] != '/') o--; }
+            continue;
+        }
+        if (o > out + 1) *o++ = '/';
+        memcpy(o, s, n);
+        o += n;
+        if (o > out + 1 && o[-1] == '/') o--;
+    }
+    if (o > out + 1 && o[-1] == '/') o--;
+    *o = 0;
+    return out;
+}
+
+/* "/Users/x" совпадает с префиксом "/Users"? Возвращает остаток ("" или "/x") */
+static const char *after_prefix(const char *p, const char *prefix)
+{
+    size_t n = strlen(prefix);
+    if (strncmp(p, prefix, n)) return NULL;
+    if (p[n] == 0 || p[n] == '/') return p + n;
+    return NULL;
+}
+
+static wchar_t *join_w(const wchar_t *base, const char *rest)
+{
+    wchar_t *wr = u8_to_w(rest);
+    size_t bl = wcslen(base), rl = wcslen(wr);
+    wchar_t *out = malloc((bl + rl + 2) * sizeof(wchar_t));
+    wcscpy(out, base);
+    for (size_t i = 0; i < rl; i++) out[bl + i] = wr[i] == L'/' ? L'\\' : wr[i];
+    out[bl + rl] = 0;
+    if (bl + rl == 2 && out[1] == L':') { out[2] = L'\\'; out[3] = 0; }   /* "C:" -> "C:\" */
+    free(wr);
+    return out;
+}
+
+wchar_t *path_to_win(const char *path)
+{
+    if (!path) return NULL;
+    paths_init();
+    /* уже путь Windows: "C:..." или "\\server\..." — как есть */
+    if ((((path[0] | 0x20) >= 'a' && (path[0] | 0x20) <= 'z') && path[1] == ':') ||
+        (path[0] == '\\' && path[1] == '\\'))
+        return u8_to_w(path);
+    if (path[0] != '/') return u8_to_w(path);          /* относительный */
+
+    char *n = normalize_abs(path);
+    const char *rest;
+    wchar_t *w;
+    if (!strcmp(n, "/dev/null")) w = _wcsdup(L"NUL");
+    else if (!strcmp(n, "/dev/tty") || !strcmp(n, "/dev/stdout") || !strcmp(n, "/dev/stderr") ||
+             !strcmp(n, "/dev/stdin")) w = _wcsdup(L"CON");
+    else if ((rest = after_prefix(n, "/Users"))) w = join_w(g_users, rest);
+    else if ((rest = after_prefix(n, "/Volumes")) && rest[0] == '/' &&
+             rest[1] && (rest[2] == 0 || rest[2] == '/') && isalpha((unsigned char)rest[1])) {
+        wchar_t drive[4] = { (wchar_t)(rest[1] & ~0x20), L':', 0, 0 };
+        w = join_w(drive, rest + 2);
+    }
+    else if ((rest = after_prefix(n, "/tmp")) || (rest = after_prefix(n, "/private/tmp")) ||
+             (rest = after_prefix(n, "/var/tmp"))) {
+        wchar_t base[MAX_PATH + 8];
+        swprintf(base, MAX_PATH + 8, L"%ls\\tmp", g_root);
+        w = join_w(base, rest);
+    }
+    else w = join_w(g_root, strcmp(n, "/") ? n : "");
+    free(n);
+    return w;
+}
+
+/* ------------------------------------------------------------------ */
+/* Windows -> POSIX (для getcwd, realpath)                             */
+/* ------------------------------------------------------------------ */
+
+/* base — префикс пути w (без учёта регистра, по границе компонента)? */
+static const wchar_t *under(const wchar_t *w, const wchar_t *base)
+{
+    size_t n = wcslen(base);
+    if (_wcsnicmp(w, base, n)) return NULL;
+    if (w[n] == 0 || w[n] == L'\\' || w[n] == L'/') return w + n;
+    return NULL;
+}
+
+static char *posix_join(const char *prefix, const wchar_t *rest)
+{
+    char *r = w_to_u8(rest);
+    size_t pl = strlen(prefix), rl = strlen(r);
+    char *out = malloc(pl + rl + 2);
+    strcpy(out, prefix);
+    for (size_t i = 0; i < rl; i++) out[pl + i] = r[i] == '\\' ? '/' : r[i];
+    out[pl + rl] = 0;
+    if (!*out) strcpy(out, "/");
+    size_t l = strlen(out);
+    if (l > 1 && out[l - 1] == '/') out[l - 1] = 0;
+    free(r);
+    return out;
+}
+
+char *path_from_win(const wchar_t *win)
+{
+    paths_init();
+    wchar_t full[MAX_PATH * 4];
+    if (!GetFullPathNameW(win, MAX_PATH * 4, full, NULL)) return w_to_u8(win);
+    const wchar_t *rest;
+    wchar_t tmp[MAX_PATH + 8];
+    swprintf(tmp, MAX_PATH + 8, L"%ls\\tmp", g_root);
+    if ((rest = under(full, tmp))) return posix_join("/tmp", rest);
+    if ((rest = under(full, g_root))) return posix_join("", rest);
+    if ((rest = under(full, g_users))) return posix_join("/Users", rest);
+    if (full[1] == L':') {
+        char pre[16];
+        snprintf(pre, sizeof pre, "/Volumes/%c", (char)(full[0] & ~0x20));
+        return posix_join(pre, full + 2);
+    }
+    char *u = w_to_u8(full);                         /* UNC: \\server\share -> //server/share */
+    for (char *c = u; *c; c++) if (*c == '\\') *c = '/';
+    return u;
+}
+
+/* ------------------------------------------------------------------ */
+/* Каталоги: struct dirent Apple (64-битный inode, $INODE64)          */
+/* ------------------------------------------------------------------ */
+
+typedef struct {
+    uint64_t d_ino;
+    uint64_t d_seekoff;
+    uint16_t d_reclen;
+    uint16_t d_namlen;
+    uint8_t  d_type;
+    char     d_name[1024];
+} mac_dirent;
+_Static_assert(__builtin_offsetof(mac_dirent, d_name) == 21, "раскладка struct dirent");
+
+#define DT_UNKNOWN 0
+#define DT_DIR     4
+#define DT_REG     8
+
+typedef struct {
+    int      dd_fd;            /* первое поле, как __dd_fd у Apple (макрос dirfd) */
+    HANDLE   find;
+    int      pending;          /* в fd лежит ещё не отданная запись */
+    int      volumes;          /* виртуальный /Volumes: список дисков */
+    DWORD    drives;
+    int      drive_i;
+    long long pos;
+    wchar_t *pattern;
+    WIN32_FIND_DATAW fd;
+    mac_dirent ent;
+} mac_dir;
+
+static int dir_open_find(mac_dir *d)
+{
+    d->find = FindFirstFileExW(d->pattern, FindExInfoBasic, &d->fd, FindExSearchNameMatch, NULL, 0);
+    if (d->find == INVALID_HANDLE_VALUE) return -1;
+    d->pending = 1;
+    return 0;
+}
+
+SYSV static mac_dir *m_opendir(const char *path)
+{
+    mac_dir *d = calloc(1, sizeof *d);
+    if (!d) { SET_ERRNO(M_ENOMEM); return NULL; }
+    d->dd_fd = -1;
+    if (path && path[0] == '/') {
+        char *n = normalize_abs(path);
+        if (!strcmp(n, "/Volumes")) {
+            d->volumes = 1;
+            d->drives = GetLogicalDrives();
+            free(n);
+            return d;
+        }
+        free(n);
+    }
+    wchar_t *w = path_to_win(path && *path ? path : ".");
+    DWORD attr = GetFileAttributesW(w);
+    if (attr == INVALID_FILE_ATTRIBUTES) { libsys_set_errno_from_win32(GetLastError()); free(w); free(d); return NULL; }
+    if (!(attr & FILE_ATTRIBUTE_DIRECTORY)) { SET_ERRNO(M_ENOTDIR); free(w); free(d); return NULL; }
+    size_t n = wcslen(w);
+    d->pattern = malloc((n + 3) * sizeof(wchar_t));
+    wcscpy(d->pattern, w);
+    if (n && w[n - 1] != L'\\' && w[n - 1] != L'/') wcscat(d->pattern, L"\\");
+    wcscat(d->pattern, L"*");
+    free(w);
+    if (dir_open_find(d) < 0) { libsys_set_errno_from_win32(GetLastError()); free(d->pattern); free(d); return NULL; }
+    return d;
+}
+
+static uint64_t name_ino(const char *s)
+{
+    uint64_t h = 1469598103934665603ULL;          /* FNV-1a: d_ino != 0, иначе записи пропускают */
+    while (*s) { h ^= (uint8_t)*s++; h *= 1099511628211ULL; }
+    return h | 1;
+}
+
+static void fill_ent(mac_dir *d, const char *name, int type)
+{
+    mac_dirent *e = &d->ent;
+    size_t n = strlen(name);
+    if (n > 1023) n = 1023;
+    memcpy(e->d_name, name, n);
+    e->d_name[n] = 0;
+    e->d_namlen = (uint16_t)n;
+    e->d_type = (uint8_t)type;
+    e->d_ino = name_ino(e->d_name);
+    e->d_seekoff = (uint64_t)++d->pos;
+    e->d_reclen = (uint16_t)((__builtin_offsetof(mac_dirent, d_name) + n + 1 + 7) & ~7);
+}
+
+SYSV static mac_dirent *m_readdir(mac_dir *d)
+{
+    if (!d) { SET_ERRNO(M_EBADF); return NULL; }
+    if (d->volumes) {
+        /* «.», «..», затем буквы дисков */
+        if (d->pos == 0) { fill_ent(d, ".", DT_DIR); return &d->ent; }
+        if (d->pos == 1) { fill_ent(d, "..", DT_DIR); return &d->ent; }
+        while (d->drive_i < 26 && !(d->drives & (1u << d->drive_i))) d->drive_i++;
+        if (d->drive_i >= 26) return NULL;
+        char name[2] = { (char)('A' + d->drive_i++), 0 };
+        fill_ent(d, name, DT_DIR);
+        return &d->ent;
+    }
+    if (d->find == INVALID_HANDLE_VALUE) return NULL;
+    if (!d->pending) {
+        if (!FindNextFileW(d->find, &d->fd)) return NULL;   /* конец каталога: errno не трогаем */
+    }
+    d->pending = 0;
+    char *u = w_to_u8(d->fd.cFileName);
+    fill_ent(d, u, (d->fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ? DT_DIR : DT_REG);
+    free(u);
+    return &d->ent;
+}
+
+SYSV static int m_readdir_r(mac_dir *d, mac_dirent *entry, mac_dirent **result)
+{
+    mac_dirent *e = m_readdir(d);
+    if (e) { memcpy(entry, e, sizeof *e); *result = entry; }
+    else *result = NULL;
+    return 0;
+}
+
+SYSV static int m_closedir(mac_dir *d)
+{
+    if (!d) { SET_ERRNO(M_EBADF); return -1; }
+    if (d->find && d->find != INVALID_HANDLE_VALUE) FindClose(d->find);
+    free(d->pattern);
+    free(d);
+    return 0;
+}
+
+SYSV static void m_rewinddir(mac_dir *d)
+{
+    if (!d) return;
+    d->pos = 0;
+    if (d->volumes) { d->drive_i = 0; return; }
+    if (d->find != INVALID_HANDLE_VALUE) FindClose(d->find);
+    if (dir_open_find(d) < 0) d->find = INVALID_HANDLE_VALUE;
+}
+
+SYSV static long long m_telldir(mac_dir *d) { return d ? d->pos : -1; }
+
+SYSV static void m_seekdir(mac_dir *d, long long loc)
+{
+    if (!d) return;
+    m_rewinddir(d);
+    while (d->pos < loc && m_readdir(d)) {}
+}
+
+SYSV static int m_dirfd(mac_dir *d) { return d ? d->dd_fd : -1; }
+
+typedef int (SYSV *mac_select_fn)(const mac_dirent *);
+typedef int (SYSV *mac_dcmp_fn)(const mac_dirent **, const mac_dirent **);
+static __thread mac_dcmp_fn cur_dcmp;
+static int dcmp_tramp(const void *a, const void *b) { return cur_dcmp((const mac_dirent **)a, (const mac_dirent **)b); }
+
+SYSV static int m_scandir(const char *path, mac_dirent ***list, mac_select_fn sel, mac_dcmp_fn cmp)
+{
+    mac_dir *d = m_opendir(path);
+    if (!d) return -1;
+    int n = 0, cap = 32;
+    mac_dirent **v = malloc(cap * sizeof *v);
+    mac_dirent *e;
+    while ((e = m_readdir(d))) {
+        if (sel && !sel(e)) continue;
+        if (n == cap) v = realloc(v, (cap *= 2) * sizeof *v);
+        v[n] = malloc(sizeof *e);
+        memcpy(v[n++], e, sizeof *e);
+    }
+    m_closedir(d);
+    if (cmp && n > 1) {
+        mac_dcmp_fn saved = cur_dcmp;
+        cur_dcmp = cmp;
+        qsort(v, n, sizeof *v, dcmp_tramp);
+        cur_dcmp = saved;
+    }
+    *list = v;
+    return n;
+}
+
+SYSV static int m_alphasort(const mac_dirent **a, const mac_dirent **b) { return strcmp((*a)->d_name, (*b)->d_name); }
+
+/* ------------------------------------------------------------------ */
+/* Каталоги и права                                                    */
+/* ------------------------------------------------------------------ */
+
+SYSV static int m_mkdir(const char *path, unsigned mode)
+{
+    (void)mode;
+    wchar_t *w = path_to_win(path);
+    BOOL ok = CreateDirectoryW(w, NULL);
+    DWORD e = GetLastError();
+    free(w);
+    if (ok) return 0;
+    libsys_set_errno_from_win32(e);
+    return -1;
+}
+
+SYSV static int m_rmdir(const char *path)
+{
+    wchar_t *w = path_to_win(path);
+    BOOL ok = RemoveDirectoryW(w);
+    DWORD e = GetLastError();
+    free(w);
+    if (ok) return 0;
+    libsys_set_errno_from_win32(e);
+    return -1;
+}
+
+SYSV static int m_chdir(const char *path)
+{
+    wchar_t *w = path_to_win(path);
+    DWORD attr = GetFileAttributesW(w);
+    if (attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY)) { free(w); SET_ERRNO(M_ENOTDIR); return -1; }
+    BOOL ok = SetCurrentDirectoryW(w);
+    DWORD e = GetLastError();
+    free(w);
+    if (ok) return 0;
+    libsys_set_errno_from_win32(e);
+    return -1;
+}
+
+SYSV static char *m_getcwd(char *buf, size_t size)
+{
+    wchar_t w[MAX_PATH * 4];
+    if (!GetCurrentDirectoryW(MAX_PATH * 4, w)) { libsys_set_errno_from_win32(GetLastError()); return NULL; }
+    char *p = path_from_win(w);
+    size_t n = strlen(p) + 1;
+    if (!buf) {
+        if (size && size < n) { free(p); SET_ERRNO(M_ERANGE); return NULL; }
+        return p;                                   /* size == 0: выделяем сами */
+    }
+    if (size < n) { free(p); SET_ERRNO(size ? M_ERANGE : M_EINVAL); return NULL; }
+    memcpy(buf, p, n);
+    free(p);
+    return buf;
+}
+
+SYSV static char *m_realpath(const char *path, char *resolved)
+{
+    if (!path) { SET_ERRNO(M_EINVAL); return NULL; }
+    if (!*path) { SET_ERRNO(M_ENOENT); return NULL; }
+    char *p;
+    wchar_t *w = path_to_win(path);
+    if (path[0] == '/') {
+        /* абсолютный POSIX-путь после нормализации уже канонический */
+        p = normalize_abs(path);
+        if (strcmp(p, "/") && strcmp(p, "/Volumes") && GetFileAttributesW(w) == INVALID_FILE_ATTRIBUTES) {
+            libsys_set_errno_from_win32(GetLastError());
+            free(w); free(p);
+            return NULL;
+        }
+    } else {
+        if (GetFileAttributesW(w) == INVALID_FILE_ATTRIBUTES) {
+            libsys_set_errno_from_win32(GetLastError());
+            free(w);
+            return NULL;
+        }
+        p = path_from_win(w);
+    }
+    free(w);
+    if (strlen(p) >= 1024) { free(p); SET_ERRNO(63); return NULL; }   /* ENAMETOOLONG */
+    if (!resolved) return p;
+    strcpy(resolved, p);
+    free(p);
+    return resolved;
+}
+
+static unsigned g_umask = 022;
+SYSV static unsigned m_umask(unsigned m) { unsigned old = g_umask; g_umask = m & 0777; return old; }
+
+SYSV static int m_chmod(const char *path, unsigned mode)
+{
+    /* из прав POSIX в Windows переносится только «только для чтения» */
+    wchar_t *w = path_to_win(path);
+    DWORD attr = GetFileAttributesW(w);
+    if (attr == INVALID_FILE_ATTRIBUTES) { libsys_set_errno_from_win32(GetLastError()); free(w); return -1; }
+    if (!(attr & FILE_ATTRIBUTE_DIRECTORY)) {
+        attr = (mode & 0222) ? (attr & ~FILE_ATTRIBUTE_READONLY) : (attr | FILE_ATTRIBUTE_READONLY);
+        if (!SetFileAttributesW(w, attr ? attr : FILE_ATTRIBUTE_NORMAL)) {
+            libsys_set_errno_from_win32(GetLastError()); free(w); return -1;
+        }
+    }
+    free(w);
+    return 0;
+}
+
+SYSV static long long m_readlink(const char *path, char *buf, size_t size)
+{
+    /* символических ссылок пока нет: существующий путь — «не ссылка» (EINVAL) */
+    (void)buf; (void)size;
+    wchar_t *w = path_to_win(path);
+    DWORD attr = GetFileAttributesW(w);
+    free(w);
+    if (attr == INVALID_FILE_ATTRIBUTES) { libsys_set_errno_from_win32(GetLastError()); return -1; }
+    SET_ERRNO(M_EINVAL);
+    return -1;
+}
+
+/* ------------------------------------------------------------------ */
+/* Пользователь                                                         */
+/* ------------------------------------------------------------------ */
+
+typedef struct {
+    char *pw_name, *pw_passwd;
+    uint32_t pw_uid, pw_gid;
+    long long pw_change;
+    char *pw_class, *pw_gecos, *pw_dir, *pw_shell;
+    long long pw_expire;
+} mac_passwd;
+_Static_assert(sizeof(mac_passwd) == 72, "struct passwd у Apple — 72 байта");
+
+static mac_passwd g_pw, g_root_pw;
+static char g_home[1200];
+
+static void fill_users(void)
+{
+    paths_init();
+    snprintf(g_home, sizeof g_home, "/Users/%s", g_user);
+    static char star[] = "*", empty[] = "", shell[] = "/bin/sh", rootname[] = "root", rootdir[] = "/var/root";
+    g_pw = (mac_passwd){ g_user, star, 501, 20, 0, empty, g_user, g_home, shell, 0 };
+    g_root_pw = (mac_passwd){ rootname, star, 0, 0, 0, empty, rootname, rootdir, shell, 0 };
+}
+
+SYSV static unsigned m_getuid(void) { return 501; }
+SYSV static unsigned m_getgid(void) { return 20; }
+SYSV static mac_passwd *m_getpwuid(unsigned uid)
+{
+    fill_users();
+    if (uid == 501) return &g_pw;
+    if (uid == 0) return &g_root_pw;
+    return NULL;
+}
+SYSV static mac_passwd *m_getpwnam(const char *name)
+{
+    fill_users();
+    if (name && !strcmp(name, g_user)) return &g_pw;
+    if (name && !strcmp(name, "root")) return &g_root_pw;
+    return NULL;
+}
+SYSV static char *m_getlogin(void) { paths_init(); return g_user; }
+
+/* ------------------------------------------------------------------ */
+
+void posixfs_init(void)
+{
+    paths_init();
+    wchar_t tmp[MAX_PATH + 8], vol[MAX_PATH + 16];
+    swprintf(tmp, MAX_PATH + 8, L"%ls\\tmp", g_root);
+    swprintf(vol, MAX_PATH + 16, L"%ls\\Volumes", g_root);
+    make_dirs(tmp);
+    CreateDirectoryW(vol, NULL);                  /* чтобы stat("/Volumes") видел каталог */
+    fill_users();
+    /* окружение, которого ждут программы macOS (если пользователь не задал своё) */
+    libsys_setenv_default("HOME", g_home);
+    libsys_setenv_default("TMPDIR", "/tmp/");
+    libsys_setenv_default("USER", g_user);
+    libsys_setenv_default("LOGNAME", g_user);
+}
+
+#define F(sym, fn) { #sym, (void *)(fn) }
+const struct shim_entry posixfs_shims[] = {
+    F(_opendir$INODE64, m_opendir), F(_opendir, m_opendir),
+    F(_readdir$INODE64, m_readdir), F(_readdir_r$INODE64, m_readdir_r),
+    F(_closedir, m_closedir), F(_rewinddir$INODE64, m_rewinddir),
+    F(_telldir$INODE64, m_telldir), F(_seekdir$INODE64, m_seekdir), F(_dirfd, m_dirfd),
+    F(_scandir$INODE64, m_scandir), F(_alphasort$INODE64, m_alphasort),
+    F(_mkdir, m_mkdir), F(_rmdir, m_rmdir), F(_chdir, m_chdir), F(_getcwd, m_getcwd),
+    F(_realpath, m_realpath), F(_umask, m_umask), F(_chmod, m_chmod), F(_readlink, m_readlink),
+    F(_getuid, m_getuid), F(_geteuid, m_getuid), F(_getgid, m_getgid), F(_getegid, m_getgid),
+    F(_getpwuid, m_getpwuid), F(_getpwnam, m_getpwnam), F(_getlogin, m_getlogin),
+    { NULL, NULL }
+};

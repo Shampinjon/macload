@@ -26,6 +26,15 @@ int     usleep(unsigned);
 void    _exit(int) __attribute__((noreturn));
 long    sysconf(int);
 long    pathconf(const char *, int);
+int     rmdir(const char *);
+int     chdir(const char *);
+char   *getcwd(char *, size_t);
+ssize_t readlink(const char *, char *, size_t);
+uid_t   getuid(void);
+uid_t   geteuid(void);
+gid_t   getgid(void);
+gid_t   getegid(void);
+char   *getlogin(void);
 #define _PC_NAME_MAX 4
 #define _PC_PATH_MAX 5
 #define _SC_PAGESIZE          29

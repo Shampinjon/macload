@@ -616,7 +616,8 @@ static int fill_from_handle(HANDLE h, mac_stat *st)
 
 SYSV static int m_stat(const char *path, mac_stat *st)
 {
-    wchar_t *w = u8_to_w(path);
+    if (path && path[0] == '/' && !strcmp(path + strspn(path, "/"), "Volumes")) path = "/Volumes";
+    wchar_t *w = path_to_win(path);
     HANDLE h = CreateFileW(w, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                            NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
     free(w);
@@ -636,22 +637,6 @@ SYSV static int m_fstat(int fd, mac_stat *st)
 /* ------------------------------------------------------------------ */
 /* Пути                                                                */
 /* ------------------------------------------------------------------ */
-
-SYSV static char *m_realpath(const char *path, char *resolved)
-{
-    wchar_t *w = u8_to_w(path), full[MAX_PATH * 4];
-    DWORD n = GetFullPathNameW(w, MAX_PATH * 4, full, NULL);
-    free(w);
-    if (!n || n >= MAX_PATH * 4) { SET_ERRNO(63); return NULL; }   /* ENAMETOOLONG */
-    if (GetFileAttributesW(full) == INVALID_FILE_ATTRIBUTES) { libsys_set_errno_from_win32(GetLastError()); return NULL; }
-    char *u = w_to_u8(full);
-    for (char *c = u; *c; c++) if (*c == '\\') *c = '/';   /* программы ждут '/' */
-    if (strlen(u) >= 1024) { free(u); SET_ERRNO(63); return NULL; }  /* PATH_MAX */
-    if (!resolved) return u;
-    strcpy(resolved, u);
-    free(u);
-    return resolved;
-}
 
 static int is_sep(char c) { return c == '/' || c == '\\'; }
 
@@ -745,7 +730,7 @@ const struct shim_entry extra_shims[] = {
     F(_strftime, m_strftime), F(_strptime, m_strptime),
     /* файлы и пути */
     F(_stat$INODE64, m_stat), F(_lstat$INODE64, m_stat), F(_fstat$INODE64, m_fstat),
-    F(_realpath, m_realpath), F(_dirname, m_dirname), F(_basename, m_basename),
+    F(_dirname, m_dirname), F(_basename, m_basename),
     F(_pathconf, m_pathconf), F(_fdopen, m_fdopen),
     { NULL, NULL }
 };

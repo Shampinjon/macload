@@ -64,6 +64,10 @@ struct shim_entry { const char *name; void *addr; };
 extern const struct shim_entry pthread_shims[];
 extern const struct shim_entry extra_shims[];
 void  libc_extra_init(void);
+extern const struct shim_entry posixfs_shims[];
+void  posixfs_init(void);
+wchar_t *path_to_win(const char *posix);       /* posixfs.c: пути macOS -> Windows */
+char    *path_from_win(const wchar_t *win);    /*            и обратно           */
 void *shim_lookup(const char *name);
 int   tlv_register(const void *tmpl, size_t size, size_t align);
 void  m_tlv_get_addr(void);

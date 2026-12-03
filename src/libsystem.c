@@ -208,6 +208,9 @@ SYSV static int m_unsetenv(const char *n)
 
 SYSV static char ***m__NSGetEnviron(void) { return &mac_environ; }
 
+/* Задать переменную, только если её ещё нет (значения по умолчанию для macOS) */
+int libsys_setenv_default(const char *name, const char *value) { return m_setenv(name, value, 0); }
+
 SYSV static int m_getpid(void) { return (int)GetCurrentProcessId(); }
 SYSV static unsigned m_sleep(unsigned s) { Sleep(s * 1000); return 0; }
 SYSV static int m_usleep(unsigned us) { Sleep(us / 1000); return 0; }
@@ -326,7 +329,7 @@ SYSV static FILE *m_fopen(const char *path, const char *mode)
     if (l > 12) l = 12;
     memcpy(m, mode, l); m[l] = 0;
     if (!strchr(m, 'b')) strcat(m, "b");
-    wchar_t *wp = u8_to_w(path), *wm = u8_to_w(m);
+    wchar_t *wp = path_to_win(path), *wm = u8_to_w(m);
     FILE *f = _wfopen(wp, wm);
     if (!f) set_err();
     free(wp); free(wm);
@@ -352,11 +355,11 @@ SYSV static int    m_fileno(FILE *f) { return _fileno(f); }
 SYSV static int    m_fseek(FILE *f, long long off, int wh) { return _fseeki64(f, off, wh); }  /* long! */
 SYSV static long long m_ftell(FILE *f) { return _ftelli64(f); }
 SYSV static void   m_rewind(FILE *f) { rewind(f); }
-SYSV static int    m_remove(const char *p) { wchar_t *w = u8_to_w(p); int r = _wremove(w); if (r) set_err(); free(w); return r; }
+SYSV static int    m_remove(const char *p) { wchar_t *w = path_to_win(p); int r = _wremove(w); if (r) set_err(); free(w); return r; }
 SYSV static int    m_rename(const char *a, const char *b)
 {
     /* POSIX rename заменяет существующий файл, Windows — нет */
-    wchar_t *wa = u8_to_w(a), *wb = u8_to_w(b);
+    wchar_t *wa = path_to_win(a), *wb = path_to_win(b);
     BOOL ok = MoveFileExW(wa, wb, MOVEFILE_REPLACE_EXISTING);
     free(wa); free(wb);
     if (ok) return 0;
@@ -511,7 +514,7 @@ SYSV static int m_open(const char *path, int flags, int mode)
     if (flags & 0x0800) w |= _O_EXCL;     /* macOS O_EXCL   = 0x800 (Win: 0x400) */
     w |= _O_BINARY;
     int pm = _S_IREAD | ((mode & 0222) ? _S_IWRITE : 0);
-    wchar_t *wp = u8_to_w(path);
+    wchar_t *wp = path_to_win(path);
     int r = _wopen(wp, w, pm);
     if (r < 0) set_err();
     free(wp);
@@ -522,8 +525,8 @@ SYSV static long long m_read(int fd, void *b, size_t n)  { int r = _read(fd, b, 
 SYSV static long long m_write(int fd, const void *b, size_t n) { int r = _write(fd, b, (unsigned)n); if (r < 0) set_err(); return r; }
 SYSV static int  m_close(int fd) { int r = _close(fd); if (r < 0) set_err(); return r; }
 SYSV static long long m_lseek(int fd, long long off, int wh) { long long r = _lseeki64(fd, off, wh); if (r < 0) set_err(); return r; }
-SYSV static int  m_unlink(const char *p) { wchar_t *w = u8_to_w(p); int r = _wunlink(w); if (r < 0) set_err(); free(w); return r; }
-SYSV static int  m_access(const char *p, int m) { wchar_t *w = u8_to_w(p); int r = _waccess(w, m & 6); if (r < 0) set_err(); free(w); return r; }  /* X_OK нет */
+SYSV static int  m_unlink(const char *p) { wchar_t *w = path_to_win(p); int r = _wunlink(w); if (r < 0) set_err(); free(w); return r; }
+SYSV static int  m_access(const char *p, int m) { wchar_t *w = path_to_win(p); int r = _waccess(w, m & 6); if (r < 0) set_err(); free(w); return r; }  /* X_OK нет */
 SYSV static int  m_isatty(int fd) { return _isatty(fd); }
 
 /* ------------------------------------------------------------------ */
@@ -720,6 +723,8 @@ static void *shim_lookup_exact(const char *name)
         if (!strcmp(e->name, name)) return e->addr;
     for (const struct shim_entry *e = extra_shims; e->name; e++)
         if (!strcmp(e->name, name)) return e->addr;
+    for (const struct shim_entry *e = posixfs_shims; e->name; e++)
+        if (!strcmp(e->name, name)) return e->addr;
     return NULL;
 }
 
@@ -747,6 +752,7 @@ void *shim_lookup(const char *name)
 void libsys_init(void)
 {
     env_init();
+    posixfs_init();
     libc_extra_init();
 
     /* macOS не превращает \n в \r\n — переводим стандартные потоки в бинарный режим */

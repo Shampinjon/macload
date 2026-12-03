@@ -12,6 +12,7 @@ extern int *__error(void);
 #define EACCES  13
 #define EBUSY   16
 #define EEXIST  17
+#define ENOTDIR 20
 #define EINVAL  22
 #define ERANGE  34
 #define EAGAIN  35

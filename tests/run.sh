@@ -7,6 +7,8 @@ export WINEDEBUG=-all LANG=C.UTF-8   # иначе Wine прочтёт argv/ок�
 : "${WINEPREFIX:=$HOME/.wine-macload}"; export WINEPREFIX
 mkdir -p "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}" 2>/dev/null   # без него Wine 9 (Ubuntu) падает
 B=build; W=$(mktemp -d); trap 'rm -rf "$W"' EXIT
+export MACLOAD_ROOT="$(winepath -w "$W/root" 2>/dev/null)"
+unset HOME_MAC TMPDIR
 pass=0; fail=0
 ok()  { echo "  ok    $1"; pass=$((pass+1)); }
 bad() { echo "  FAIL  $1"; fail=$((fail+1)); }
@@ -18,7 +20,7 @@ run_mac() {  # $1=macho, остальные — аргументы macload
 
 for src in tests/*.c; do
     t=$(basename "$src" .c)
-    case $t in crash|missing|chkstk) continue;; esac
+    case $t in crash|missing|chkstk|paths) continue;; esac
     gcc -O1 -w -pthread -o "$W/$t.native" "$src" -lm || { bad "$t: нативная сборка"; continue; }
     exp=$(cd "$W" && MACLOAD_TEST=привет ./"$t.native" a "b c" "в"); expc=$?
     for v in "$t.macho" "$t.chained.macho"; do
@@ -39,6 +41,28 @@ grep -qE "_(main|walk_bad_pointer)\+0x" "$W/err" && [ $c == 139 ] && ok "crash: 
 out=$(run_mac "$B/tests/missing.chained.macho"); c=$?
 grep -q "нереализованная функция _fork" "$W/err" && [ "$out" == "до fork" ] && [ $c == 134 ] \
     && ok "missing: $(grep -o 'нереализованная.*' "$W/err")" || { bad "missing (код $c)"; cat "$W/err"; }
+
+# Отображение путей macOS -> Windows (корень — во временном каталоге)
+exp_paths="/tmp и /private/tmp — одно место: 'через /tmp'
+удалён через /var/tmp: 1
+realpath(/tmp) = /tmp
+realpath(/tmp/../tmp/./) = /tmp
+realpath(//usr/../../../tmp) = /tmp
+realpath(/../../etc) = /etc
+realpath(/) = /
+chdir(/tmp) -> getcwd = /tmp
+chdir(/) -> getcwd = /
+chdir(/opt/local) -> getcwd = /opt/local
+stat(/Users) — каталог: 1, stat(/Volumes) — каталог: 1
+в /Volumes есть диск C: 1
+/Volumes/C — каталог: 1
+HOME начинается с /Users/: 1, TMPDIR = /tmp/
+HOME существует: 1
+/dev/null: открылся 1, запись 1"
+for v in paths.macho paths.chained.macho; do
+    out=$(run_mac "$B/tests/$v"); c=$?
+    [ "$out" == "$exp_paths" ] && [ $c == 0 ] && ok "$v" || { bad "$v (код $c)"; diff <(echo "$exp_paths") <(echo "$out"); cat "$W/err"; }
+done
 
 # ___chkstk_darwin: регистры сохранены, 256 КБ стека прощупаны без падения
 for v in chkstk.macho chkstk.chained.macho; do

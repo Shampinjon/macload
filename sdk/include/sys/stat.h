@@ -34,4 +34,7 @@ struct stat {
 int stat(const char *, struct stat *)  __asm("_stat$INODE64");
 int lstat(const char *, struct stat *) __asm("_lstat$INODE64");
 int fstat(int, struct stat *)          __asm("_fstat$INODE64");
+int mkdir(const char *, mode_t);
+int chmod(const char *, mode_t);
+mode_t umask(mode_t);
 #endif
