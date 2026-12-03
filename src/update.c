@@ -18,13 +18,15 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include "loader.h"
 
 #ifndef MACLOAD_VERSION
 #define MACLOAD_VERSION "0.0.0-dev"
 #endif
 
-#define RELEASES_URL L"https://api.github.com/repos/Shampinjon/macload/releases?per_page=30"
+#define RELEASES_URL "https://api.github.com/repos/Shampinjon/macload/releases?per_page=30"
+#define SITE_URL     "https://github.com/Shampinjon/macload"   /* лента релизов и прямые ссылки */
 #define ASSET_NAME   "macload.exe"
 
 const char *macload_version(void) { return MACLOAD_VERSION; }
@@ -214,8 +216,22 @@ static int cmp_ver(const int a[3], const int b[3])
 /* HTTP (WinHTTP: системные сертификаты и настройки прокси Windows)    */
 /* ------------------------------------------------------------------ */
 
-static int http_get(const wchar_t *url, char **out, size_t *out_len)
+/* Заголовки лимита API GitHub из последнего ответа (-1 / 0 — не было) */
+static long long g_rl_remaining = -1, g_rl_reset;
+
+static long long header_num(HINTERNET req, const wchar_t *name)
 {
+    wchar_t buf[64];
+    DWORD sz = sizeof buf;
+    if (!WinHttpQueryHeaders(req, WINHTTP_QUERY_CUSTOM, name, buf, &sz, WINHTTP_NO_HEADER_INDEX)) return -1;
+    return _wtoi64(buf);
+}
+
+/* Возвращает HTTP-код ответа (тело — в *out, даже при ошибке) или -1 при сбое сети */
+static long http_get(const wchar_t *url, char **out, size_t *out_len)
+{
+    *out = NULL;
+    *out_len = 0;
     wchar_t host[256], path[2048], extra[2048];
     URL_COMPONENTS uc;
     memset(&uc, 0, sizeof uc);
@@ -226,7 +242,7 @@ static int http_get(const wchar_t *url, char **out, size_t *out_len)
     if (!WinHttpCrackUrl(url, 0, 0, &uc)) { fprintf(stderr, "macload: неверный адрес обновлений\n"); return -1; }
     wcscat(path, extra);
 
-    int rc = -1;
+    long rc = -1;
     HINTERNET ses = NULL, con = NULL, req = NULL;
     wchar_t agent[64];
     swprintf(agent, 64, L"macload-updater/%hs", MACLOAD_VERSION);
@@ -245,12 +261,8 @@ static int http_get(const wchar_t *url, char **out, size_t *out_len)
 
     DWORD status = 0, sz = sizeof status;
     WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, NULL, &status, &sz, NULL);
-    if (status != 200) {
-        fprintf(stderr, "macload: сервер ответил HTTP %lu%s\n", status,
-                status == 403 ? " (возможно, исчерпан лимит запросов к GitHub — попробуйте через час)" : "");
-        rc = -2;
-        goto done;
-    }
+    g_rl_remaining = header_num(req, L"X-RateLimit-Remaining");
+    g_rl_reset = header_num(req, L"X-RateLimit-Reset");
 
     size_t len = 0, cap = 1 << 16;
     char *buf = malloc(cap + 1);
@@ -265,7 +277,7 @@ static int http_get(const wchar_t *url, char **out, size_t *out_len)
     buf[len] = 0;
     *out = buf;
     *out_len = len;
-    rc = 0;
+    rc = (long)status;
     goto done;
 
 fail:
@@ -306,17 +318,47 @@ typedef struct {
     const char *tag, *name, *body, *page;
     const char *url, *digest;       /* файл macload.exe; NULL, если его нет в релизе */
     long long size;
+    int from_feed;                  /* найдено через ленту: нет SHA-256 и описания */
 } release_info;
 
-static int find_latest(release_info *ri)
+static const char *env_or(const char *name, const char *def)
+{
+    const char *v = getenv(name);
+    return v && *v ? v : def;
+}
+
+static void to_w(const char *s, wchar_t *w, int n) { MultiByteToWideChar(CP_UTF8, 0, s, -1, w, n); }
+
+/* Почему API отказал: текст GitHub и время сброса лимита */
+static void explain_api_error(long status, const char *body)
+{
+    const char *msg = NULL;
+    if (body) {
+        const char *p = body;
+        jval *j = j_value(&p, 0);
+        msg = j_str(j, "message");
+    }
+    if ((status == 403 || status == 429) && g_rl_remaining == 0 && g_rl_reset > 0) {
+        __time64_t r = g_rl_reset;
+        struct tm *lt = _localtime64(&r);
+        fprintf(stderr, "macload: исчерпан лимит запросов к API GitHub (без входа — 60 в час на IP-адрес,\n"
+                        "         общий для всех устройств за этим адресом). Сброс в %02d:%02d.\n",
+                lt ? lt->tm_hour : 0, lt ? lt->tm_min : 0);
+    } else {
+        fprintf(stderr, "macload: API GitHub ответил HTTP %ld%s%s\n", status, msg ? ": " : "", msg ? msg : "");
+    }
+}
+
+/* Основной путь: API GitHub — версии, файлы и их SHA-256 */
+static int find_latest_api(release_info *ri)
 {
     wchar_t url[2048];
-    const char *env = getenv("MACLOAD_UPDATE_URL");     /* для тестов: свой сервер */
-    if (env && *env) MultiByteToWideChar(CP_UTF8, 0, env, -1, url, 2048);
-    else wcscpy(url, RELEASES_URL);
+    to_w(env_or("MACLOAD_UPDATE_URL", RELEASES_URL), url, 2048);   /* для тестов: свой сервер */
 
     char *json; size_t len;
-    if (http_get(url, &json, &len) < 0) return -1;
+    long st = http_get(url, &json, &len);
+    if (st < 0) return -1;
+    if (st != 200) { explain_api_error(st, json); return -1; }
     const char *p = json;
     jval *root = j_value(&p, 0);
     if (!root || root->t != J_ARR) { fprintf(stderr, "macload: не удалось разобрать ответ GitHub\n"); return -1; }
@@ -338,6 +380,7 @@ static int find_latest(release_info *ri)
         ri->body = j_str(r, "body");
         ri->page = j_str(r, "html_url");
         ri->url = ri->digest = NULL;
+        ri->size = 0;
         jval *assets = j_get(r, "assets");
         for (int k = 0; assets && assets->t == J_ARR && k < assets->n; k++) {
             const char *an = j_str(assets->items[k], "name");
@@ -351,6 +394,59 @@ static int find_latest(release_info *ri)
     }
     if (!found) { fprintf(stderr, "macload: в репозитории нет релизов с версией в теге\n"); return -1; }
     return 0;
+}
+
+/*
+ * Запасной путь: Atom-лента github.com/<репозиторий>/releases.atom.
+ * Она не расходует лимит API и не показывает черновики. Из каждой записи
+ * берём только ссылку .../releases/tag/<тег>; файл качаем по прямой ссылке
+ * .../releases/download/<тег>/macload.exe. Контрольной суммы в ленте нет.
+ */
+static int find_latest_feed(release_info *ri)
+{
+    static char tag[128], page[1024], url[1024];
+    const char *site = env_or("MACLOAD_UPDATE_SITE", SITE_URL);
+    char feed[1024];
+    snprintf(feed, sizeof feed, "%s/releases.atom", site);
+    wchar_t wfeed[1024];
+    to_w(feed, wfeed, 1024);
+
+    char *xml; size_t len;
+    long st = http_get(wfeed, &xml, &len);
+    if (st < 0) return -1;
+    if (st != 200) { fprintf(stderr, "macload: лента релизов ответила HTTP %ld\n", st); return -1; }
+
+    memset(ri, 0, sizeof *ri);
+    int found = 0;
+    for (const char *p = strstr(xml, "/releases/tag/"); p; p = strstr(p + 1, "/releases/tag/")) {
+        const char *t = p + strlen("/releases/tag/");
+        size_t n = strcspn(t, "\"'<> \r\n");
+        int v[3];
+        if (!n || n >= sizeof tag) continue;
+        char cand[128];
+        memcpy(cand, t, n);
+        cand[n] = 0;
+        if (!parse_ver(cand, v)) continue;
+        if (found && cmp_ver(v, ri->ver) <= 0) continue;
+        found = 1;
+        memcpy(ri->ver, v, sizeof v);
+        strcpy(tag, cand);
+    }
+    if (!found) { fprintf(stderr, "macload: в ленте нет релизов с версией в теге\n"); return -1; }
+    snprintf(page, sizeof page, "%s/releases/tag/%s", site, tag);
+    snprintf(url, sizeof url, "%s/releases/download/%s/%s", site, tag, ASSET_NAME);
+    ri->tag = tag;
+    ri->page = page;
+    ri->url = url;         /* существование файла станет ясно при скачивании */
+    ri->from_feed = 1;
+    return 0;
+}
+
+static int find_latest(release_info *ri)
+{
+    if (find_latest_api(ri) == 0) return 0;
+    fprintf(stderr, "macload: пробую запасной путь — ленту релизов на github.com (без контрольной суммы)\n");
+    return find_latest_feed(ri);
 }
 
 static void print_release(const release_info *ri)
@@ -449,6 +545,7 @@ int update_check(void)
     if (!ri.url) printf("В релизе нет файла %s — обновить автоматически не получится, скачайте архив: %s\n",
                         ASSET_NAME, ri.page ? ri.page : "");
     else printf("Установить: macload --update\n");
+    if (ri.from_feed) printf("(API GitHub недоступен, данные из ленты релизов: без описания и контрольной суммы)\n");
     return 0;
 }
 
@@ -475,7 +572,14 @@ int update_install(int assume_yes)
     wchar_t wurl[2048];
     MultiByteToWideChar(CP_UTF8, 0, ri.url, -1, wurl, 2048);
     char *data; size_t len;
-    if (http_get(wurl, &data, &len) < 0) return 1;
+    long st = http_get(wurl, &data, &len);
+    if (st < 0) return 1;
+    if (st == 404) {
+        fprintf(stderr, "macload: в релизе %s нет файла %s — скачайте архив вручную: %s\n",
+                ri.tag, ASSET_NAME, ri.page ? ri.page : "");
+        return 1;
+    }
+    if (st != 200) { fprintf(stderr, "macload: скачивание не удалось: HTTP %ld\n", st); return 1; }
 
     if (len < 2 || data[0] != 'M' || data[1] != 'Z') {
         fprintf(stderr, "macload: скачанный файл — не программа Windows, обновление отменено\n");
@@ -493,7 +597,8 @@ int update_install(int assume_yes)
         }
         printf("SHA-256 совпадает: %.16s…\n", hex);
     } else {
-        printf("GitHub не сообщил контрольную сумму — проверяю только размер и формат.\n");
+        printf("Контрольной суммы нет%s — проверяю формат файла и пробный запуск.\n",
+               ri.from_feed ? " (версия найдена через ленту релизов)" : "");
     }
 
     wchar_t exe[MAX_PATH], newp[MAX_PATH + 8], oldp[MAX_PATH + 8];
