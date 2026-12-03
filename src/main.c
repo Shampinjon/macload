@@ -116,11 +116,15 @@ static DWORD WINAPI run_thread(LPVOID unused)
 static void usage(void)
 {
     fprintf(stderr,
-            "macload — запуск macOS (Mach-O x86_64) программ на Windows\n"
+            "macload %s — запуск macOS (Mach-O x86_64) программ на Windows\n"
             "  macload [-v] [-s] программа [аргументы...]\n"
             "    -v  подробный лог загрузки\n"
             "    -s  загрузить не по родному адресу (проверка rebase)\n"
-            "  macload --dump программа\n");
+            "  macload --dump программа     устройство файла, нереализованные функции\n"
+            "  macload --version            версия\n"
+            "  macload --check-update       проверить, есть ли новая версия\n"
+            "  macload --update [-y]        скачать и установить новую версию\n",
+            macload_version());
     exit(2);
 }
 
@@ -136,6 +140,12 @@ int main(void)
     char **argv = calloc(argc + 1, sizeof(char *));
     for (int k = 0; k < argc; k++) argv[k] = w_to_u8(wargv[k]);
     LocalFree(wargv);
+
+    update_cleanup();
+    if (argc >= 2 && !strcmp(argv[1], "--version")) { printf("macload %s\n", macload_version()); return 0; }
+    if (argc >= 2 && !strcmp(argv[1], "--check-update")) return update_check();
+    if (argc >= 2 && !strcmp(argv[1], "--update"))
+        return update_install(argc >= 3 && !strcmp(argv[2], "-y"));
 
     int i = 1, dump = 0;
     for (; i < argc && argv[i][0] == '-'; i++) {

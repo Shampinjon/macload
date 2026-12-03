@@ -2,7 +2,8 @@
 
 WINCC   ?= x86_64-w64-mingw32-gcc
 WINFLAGS = -O2 -g -Wall -Wextra -std=gnu11 -Wno-unused-parameter
-WINLIBS  = -static
+VERSION := $(shell cat VERSION)
+WINLIBS  = -static -lwinhttp -lbcrypt
 
 MACCC    ?= clang
 MACLD    ?= ld64.lld-18
@@ -10,13 +11,13 @@ MACFLAGS  = -target x86_64-apple-macos11 -O1 -g0 -ffreestanding -nostdlibinc -is
 MACLDFLAGS = -arch x86_64 -platform_version macos 11.0 11.0 -L build -lSystem
 
 B = build
-SRC = src/main.c src/loader.c src/libsystem.c src/pthread.c src/mac_printf.c src/thunks.S
+SRC = src/main.c src/loader.c src/libsystem.c src/pthread.c src/update.c src/mac_printf.c src/thunks.S
 TESTS = $(basename $(notdir $(wildcard tests/*.c)))
 
 all: $(B)/macload.exe tests
 
-$(B)/macload.exe: $(SRC) src/*.h | $(B)
-	$(WINCC) $(WINFLAGS) -o $@ $(SRC) $(WINLIBS)
+$(B)/macload.exe: $(SRC) src/*.h VERSION | $(B)
+	$(WINCC) $(WINFLAGS) -DMACLOAD_VERSION='"$(VERSION)"' -o $@ $(SRC) $(WINLIBS)
 
 $(B)/libSystem.tbd: src/libsystem.c src/pthread.c tools/gen_tbd.sh | $(B)
 	tools/gen_tbd.sh "src/libsystem.c src/pthread.c" _fork > $@

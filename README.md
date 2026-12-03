@@ -20,7 +20,10 @@
 - **Отображение сегментов в память:** с выравниванием 64 КБ под Windows, сдвигом образа (slide) и правами страниц. `__DATA_CONST` после фиксапов становится read-only, как у dyld.
 - **Оба формата фиксапов:** старый байткод `LC_DYLD_INFO` (rebase, bind, lazy bind) и новый `LC_DYLD_CHAINED_FIXUPS`.
 - **Статические конструкторы:** `__mod_init_func` и `__init_offsets`.
-- **Свой `libSystem`:** около 150 функций. Это stdio, printf/scanf, строки, память, POSIX I/O, `errno`, `atexit`, `qsort` и `bsearch` с колбэками, `math`, `env`, а также `*_chk`-функции `_FORTIFY_SOURCE`.
+- **Потоки:** `pthread_create/join/detach/exit`, мьютексы (обычные, рекурсивные, с проверкой ошибок), условные переменные с таймаутом, rwlock, `pthread_once`, ключи с деструкторами. Статические `PTHREAD_*_INITIALIZER` работают как на macOS.
+- **TLS:** переменные `__thread` и `_Thread_local`, включая начальные значения, указатели в них и повышенное выравнивание.
+- **Обновление:** `macload --update` скачивает новую версию из релизов GitHub и заменяет себя, проверив контрольную сумму SHA-256.
+- **Свой `libSystem`:** около 200 функций. Это stdio, printf/scanf, строки, память, POSIX I/O, `errno`, `atexit`, `qsort` и `bsearch` с колбэками, `math`, `env`, а также `*_chk`-функции `_FORTIFY_SOURCE`.
 - **Нереализованные функции:** при загрузке на их место подставляется сгенерированная заглушка. Программа падает только при реальном вызове и называет функцию: `вызвана нереализованная функция _fork`.
 - **Отчёт о падении:** с символом из таблицы Mach-O, например `EXC_BAD_ACCESS at ... = _walk_bad_pointer+0x12, запись по адресу 0x10`.
 
@@ -38,6 +41,8 @@
 | Кодировки | UTF-8 везде | UTF-16, консоль в OEM (CP866) | argv, окружение и пути перекодируются; консоль переключается в UTF-8 на время работы и возвращается обратно при любом выходе |
 | Стек | прощупывание через `___chkstk_darwin` | guard-страницы | поток со стеком 8 МБ, выделенным заранее, плюс своя реализация `___chkstk_darwin` |
 | `CLOCKS_PER_SEC` | 1 000 000 | 1 000 | пересчёт |
+| Типы `pthread_*` | непрозрачные структуры Apple с полем `__sig` | SRWLOCK, CONDITION_VARIABLE, INIT_ONCE | нативные объекты лежат внутри структур Apple; статический инициализатор Apple — это нули, как и у объектов Windows |
+| TLS | дескрипторы `__thread_vars` и `tlv_get_addr`, сохраняющий все регистры, кроме `rax` | свой механизм TLS | шаблон из `__thread_data`/`__thread_bss` копируется в каждый поток, `tlv_get_addr` — ассемблерный переходник |
 
 ## Сборка
 
@@ -47,7 +52,7 @@
 sudo apt install clang lld mingw-w64 wine64
 make            # build/macload.exe + build/tests/*.macho
 make check      # прогнать тесты в Wine
-tools/package.sh 0.0.2-prealpha   # архив релиза в dist/
+tools/package.sh   # релиз в dist/: архив и отдельный macload.exe (версия — из файла VERSION)
 ```
 
 Под Windows можно взять clang и lld из LLVM, а gcc из MSYS2 (mingw-w64).
@@ -62,6 +67,22 @@ macload.exe --dump программа     # load commands, сегменты, и�
 - `-v` выводит подробный лог: куда встал образ и какие символы к чему привязаны.
 - `-s` загружает образ не по родному адресу `0x100000000`, чтобы проверить rebase.
 
+## Обновление
+
+```bash
+macload.exe --version         # текущая версия
+macload.exe --check-update    # есть ли новая версия на GitHub
+macload.exe --update          # скачать и установить (с вопросом; -y — без вопроса)
+```
+
+`macload` берёт список релизов из API GitHub, выбирает самую новую версию по тегу (`pr0.0.3` и т.п.)
+и скачивает из этого релиза файл `macload.exe`. Перед заменой он проверяет SHA-256, которую
+GitHub публикует для каждого файла, и пробно запускает новую версию. Старый файл
+переименовывается в `macload.exe.old` и удаляется при следующем запуске. Обновляется только
+сам `macload.exe`; новые примеры и SDK по-прежнему лежат в архиве релиза.
+
+Для тестов адрес списка релизов можно заменить переменной окружения `MACLOAD_UPDATE_URL`.
+
 ## Как собрать свою macOS-программу без Mac
 
 ```bash
@@ -70,7 +91,7 @@ ld64.lld-18 -arch x86_64 -platform_version macos 11.0 11.0 -L build -lSystem -o 
 ```
 
 `sdk/include` — минимальные заголовки в стиле macOS. `build/libSystem.tbd` генерируется
-из таблицы `shims[]` в `src/libsystem.c` и сообщает линковщику, какие символы есть в нашей «libSystem».
+из таблиц экспорта в `src/libsystem.c` и `src/pthread.c` и сообщает линковщику, какие символы есть в нашей «libSystem».
 
 Настоящие бинарники, собранные Xcode, тоже загружаются, если им хватает реализованных функций.
 `--dump` покажет, каких не хватает.
@@ -87,8 +108,10 @@ ld64.lld-18 -arch x86_64 -platform_version macos 11.0 11.0 -L build -lSystem -o 
 src/macho.h       структуры Mach-O, описанные с нуля
 src/loader.c      разбор, отображение, обходчик фиксапов (используется и для загрузки, и для --dump)
 src/libsystem.c   HLE-libSystem: заглушки с sysv_abi и таблица экспорта
+src/pthread.c     pthread, TLS, время
+src/update.c      обновление из релизов GitHub (WinHTTP, SHA-256 через BCrypt)
 src/mac_printf.c  printf/scanf поверх SysV va_list
-src/thunks.S      вариадические переходники SysV -> Win64, ___chkstk_darwin
+src/thunks.S      вариадические переходники SysV -> Win64, tlv_get_addr, ___chkstk_darwin
 src/main.c        запуск: argv/env, поток со стеком, обработчик падений
 ```
 
@@ -96,7 +119,9 @@ src/main.c        запуск: argv/env, поток со стеком, обра
 
 - Только x86_64. Для arm64-бинарников нужен эмулятор CPU или Windows on ARM.
   У Apple arm64 своя конвенция для вариадиков, поэтому даже на ARM это отдельная работа.
-- Пока не поддерживаются: потоки (`pthread_*`), TLS (`_tlv_bootstrap`), `fork`/`exec`, сигналы,
-  `mmap`, `stat` (у macOS другая раскладка `struct stat`), `dlopen` и загрузка других `.dylib`.
-- Возможные следующие шаги: pthread поверх потоков Windows, загрузка сторонних `.dylib`
+- Пока не поддерживаются: `fork`/`exec`, сигналы, `mmap`, `stat` (у macOS другая раскладка
+  `struct stat`), семафоры, C++ `thread_local` с динамической инициализацией, `dlopen` и загрузка
+  других `.dylib`.
+- `pthread_exit` в главном потоке завершает весь процесс, а на macOS процесс ждал бы остальные потоки.
+- Возможные следующие шаги: `stat`/каталоги, `mmap`, загрузка сторонних `.dylib`
   (тот же загрузчик плюс экспорт-трие), рантайм Objective-C (`objc4` открыт), CoreFoundation (CF-Lite).

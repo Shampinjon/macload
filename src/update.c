@@ -1,0 +1,537 @@
+/*
+ * update.c — обновление macload из релизов GitHub.
+ *
+ *   macload --version         версия
+ *   macload --check-update    есть ли новая версия
+ *   macload --update [-y]     скачать и установить новую версию
+ *
+ * Порядок: список релизов (API GitHub) -> самый новый тег prX.Y.Z ->
+ * файл macload.exe из этого релиза -> проверка SHA-256 (GitHub отдаёт её
+ * в поле digest) -> пробный запуск «новый.exe --version» -> подмена.
+ * Работающий .exe в Windows нельзя перезаписать, но можно переименовать:
+ * текущий уходит в macload.exe.old (удаляется при следующем запуске),
+ * новый встаёт на его место.
+ */
+#include <windows.h>
+#include <winhttp.h>
+#include <bcrypt.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "loader.h"
+
+#ifndef MACLOAD_VERSION
+#define MACLOAD_VERSION "0.0.0-dev"
+#endif
+
+#define RELEASES_URL L"https://api.github.com/repos/Shampinjon/macload/releases?per_page=30"
+#define ASSET_NAME   "macload.exe"
+
+const char *macload_version(void) { return MACLOAD_VERSION; }
+
+/* ------------------------------------------------------------------ */
+/* Мини-JSON: ровно столько, сколько нужно для ответа API              */
+/* ------------------------------------------------------------------ */
+
+typedef enum { J_NULL, J_BOOL, J_NUM, J_STR, J_ARR, J_OBJ } jtype;
+typedef struct jval {
+    jtype t;
+    char *s;                 /* строка (UTF-8) или текст числа */
+    int b;
+    int n;                   /* число элементов массива/объекта */
+    char **keys;
+    struct jval **items;
+} jval;
+
+static void j_ws(const char **p) { while (**p == ' ' || **p == '\t' || **p == '\n' || **p == '\r') (*p)++; }
+
+static void put_utf8(char **o, unsigned cp)
+{
+    if (cp < 0x80) *(*o)++ = (char)cp;
+    else if (cp < 0x800) { *(*o)++ = (char)(0xC0 | cp >> 6); *(*o)++ = (char)(0x80 | (cp & 0x3F)); }
+    else if (cp < 0x10000) {
+        *(*o)++ = (char)(0xE0 | cp >> 12); *(*o)++ = (char)(0x80 | ((cp >> 6) & 0x3F)); *(*o)++ = (char)(0x80 | (cp & 0x3F));
+    } else {
+        *(*o)++ = (char)(0xF0 | cp >> 18); *(*o)++ = (char)(0x80 | ((cp >> 12) & 0x3F));
+        *(*o)++ = (char)(0x80 | ((cp >> 6) & 0x3F)); *(*o)++ = (char)(0x80 | (cp & 0x3F));
+    }
+}
+
+static int hex4(const char *p, unsigned *v)
+{
+    *v = 0;
+    for (int i = 0; i < 4; i++) {
+        char c = p[i]; *v <<= 4;
+        if (c >= '0' && c <= '9') *v |= c - '0';
+        else if (c >= 'a' && c <= 'f') *v |= c - 'a' + 10;
+        else if (c >= 'A' && c <= 'F') *v |= c - 'A' + 10;
+        else return 0;
+    }
+    return 1;
+}
+
+static char *j_string(const char **p)
+{
+    if (**p != '"') return NULL;
+    (*p)++;
+    const char *start = *p;
+    size_t cap = 0;
+    while (start[cap] && start[cap] != '"') cap += (start[cap] == '\\' && start[cap + 1]) ? 2 : 1;
+    char *out = malloc(cap * 2 + 8), *o = out;   /* \uXXXX -> максимум 4 байта, с запасом */
+    while (**p && **p != '"') {
+        char c = *(*p)++;
+        if (c != '\\') { *o++ = c; continue; }
+        c = *(*p)++;
+        switch (c) {
+        case 'n': *o++ = '\n'; break;
+        case 'r': *o++ = '\r'; break;
+        case 't': *o++ = '\t'; break;
+        case 'b': *o++ = '\b'; break;
+        case 'f': *o++ = '\f'; break;
+        case 'u': {
+            unsigned cp, lo;
+            if (!hex4(*p, &cp)) { free(out); return NULL; }
+            *p += 4;
+            if (cp >= 0xD800 && cp < 0xDC00 && (*p)[0] == '\\' && (*p)[1] == 'u' && hex4(*p + 2, &lo)) {
+                cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
+                *p += 6;
+            }
+            put_utf8(&o, cp);
+            break;
+        }
+        case 0: free(out); return NULL;
+        default: *o++ = c; break;   /* \" \\ \/ */
+        }
+    }
+    if (**p != '"') { free(out); return NULL; }
+    (*p)++;
+    *o = 0;
+    return out;
+}
+
+static jval *j_value(const char **p, int depth);
+
+static jval *j_container(const char **p, int depth, int obj)
+{
+    jval *v = calloc(1, sizeof *v);
+    v->t = obj ? J_OBJ : J_ARR;
+    (*p)++;
+    j_ws(p);
+    if (**p == (obj ? '}' : ']')) { (*p)++; return v; }
+    int cap = 0;
+    for (;;) {
+        char *k = NULL;
+        if (obj) {
+            j_ws(p);
+            if (!(k = j_string(p))) return NULL;
+            j_ws(p);
+            if (*(*p)++ != ':') return NULL;
+        }
+        jval *item = j_value(p, depth + 1);
+        if (!item) return NULL;
+        if (v->n == cap) {
+            cap = cap ? cap * 2 : 8;
+            v->items = realloc(v->items, cap * sizeof *v->items);
+            v->keys = realloc(v->keys, cap * sizeof *v->keys);
+        }
+        v->keys[v->n] = k;
+        v->items[v->n++] = item;
+        j_ws(p);
+        if (**p == ',') { (*p)++; continue; }
+        if (**p == (obj ? '}' : ']')) { (*p)++; return v; }
+        return NULL;
+    }
+}
+
+static jval *j_value(const char **p, int depth)
+{
+    if (depth > 64) return NULL;
+    j_ws(p);
+    jval *v;
+    switch (**p) {
+    case '{': return j_container(p, depth, 1);
+    case '[': return j_container(p, depth, 0);
+    case '"':
+        v = calloc(1, sizeof *v); v->t = J_STR;
+        if (!(v->s = j_string(p))) return NULL;
+        return v;
+    case 't': case 'f': case 'n': {
+        v = calloc(1, sizeof *v);
+        if (!strncmp(*p, "true", 4))       { v->t = J_BOOL; v->b = 1; *p += 4; }
+        else if (!strncmp(*p, "false", 5)) { v->t = J_BOOL; *p += 5; }
+        else if (!strncmp(*p, "null", 4))  { v->t = J_NULL; *p += 4; }
+        else return NULL;
+        return v;
+    }
+    default: {
+        const char *s = *p;
+        while (**p == '-' || **p == '+' || **p == '.' || **p == 'e' || **p == 'E' || (**p >= '0' && **p <= '9')) (*p)++;
+        if (*p == s) return NULL;
+        v = calloc(1, sizeof *v); v->t = J_NUM;
+        v->s = malloc(*p - s + 1); memcpy(v->s, s, *p - s); v->s[*p - s] = 0;
+        return v;
+    }
+    }
+}
+
+static jval *j_get(const jval *o, const char *key)
+{
+    if (!o || o->t != J_OBJ) return NULL;
+    for (int i = 0; i < o->n; i++) if (!strcmp(o->keys[i], key)) return o->items[i];
+    return NULL;
+}
+
+static const char *j_str(const jval *o, const char *key)
+{
+    jval *v = j_get(o, key);
+    return v && v->t == J_STR ? v->s : NULL;
+}
+
+/* ------------------------------------------------------------------ */
+/* Версии: «pr0.0.3», «0.0.3-prealpha» -> {0,0,3}                      */
+/* ------------------------------------------------------------------ */
+
+static int parse_ver(const char *s, int v[3])
+{
+    v[0] = v[1] = v[2] = 0;
+    while (*s && (*s < '0' || *s > '9')) s++;
+    if (!*s) return 0;
+    for (int i = 0; i < 3; i++) {
+        v[i] = (int)strtol(s, (char **)&s, 10);
+        if (*s != '.') break;
+        s++;
+    }
+    return 1;
+}
+
+static int cmp_ver(const int a[3], const int b[3])
+{
+    for (int i = 0; i < 3; i++) if (a[i] != b[i]) return a[i] < b[i] ? -1 : 1;
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* HTTP (WinHTTP: системные сертификаты и настройки прокси Windows)    */
+/* ------------------------------------------------------------------ */
+
+static int http_get(const wchar_t *url, char **out, size_t *out_len)
+{
+    wchar_t host[256], path[2048], extra[2048];
+    URL_COMPONENTS uc;
+    memset(&uc, 0, sizeof uc);
+    uc.dwStructSize = sizeof uc;
+    uc.lpszHostName = host;   uc.dwHostNameLength = 256;
+    uc.lpszUrlPath = path;    uc.dwUrlPathLength = 2048;
+    uc.lpszExtraInfo = extra; uc.dwExtraInfoLength = 2048;
+    if (!WinHttpCrackUrl(url, 0, 0, &uc)) { fprintf(stderr, "macload: неверный адрес обновлений\n"); return -1; }
+    wcscat(path, extra);
+
+    int rc = -1;
+    HINTERNET ses = NULL, con = NULL, req = NULL;
+    wchar_t agent[64];
+    swprintf(agent, 64, L"macload-updater/%hs", MACLOAD_VERSION);
+    /* AUTOMATIC_PROXY (Windows 8.1+) учитывает системный прокси; иначе — по старинке */
+    ses = WinHttpOpen(agent, 4 /* WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY */, NULL, NULL, 0);
+    if (!ses) ses = WinHttpOpen(agent, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, NULL, NULL, 0);
+    if (!ses) goto fail;
+    WinHttpSetTimeouts(ses, 15000, 15000, 30000, 60000);
+    con = WinHttpConnect(ses, host, uc.nPort, 0);
+    if (!con) goto fail;
+    req = WinHttpOpenRequest(con, L"GET", path, NULL, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
+                             uc.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0);
+    if (!req) goto fail;
+    const wchar_t *hdr = L"Accept: application/vnd.github+json, application/octet-stream\r\n";
+    if (!WinHttpSendRequest(req, hdr, (DWORD)-1, NULL, 0, 0, 0) || !WinHttpReceiveResponse(req, NULL)) goto fail;
+
+    DWORD status = 0, sz = sizeof status;
+    WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, NULL, &status, &sz, NULL);
+    if (status != 200) {
+        fprintf(stderr, "macload: сервер ответил HTTP %lu%s\n", status,
+                status == 403 ? " (возможно, исчерпан лимит запросов к GitHub — попробуйте через час)" : "");
+        rc = -2;
+        goto done;
+    }
+
+    size_t len = 0, cap = 1 << 16;
+    char *buf = malloc(cap + 1);
+    for (;;) {
+        DWORD avail = 0, got = 0;
+        if (!WinHttpQueryDataAvailable(req, &avail)) { free(buf); goto fail; }
+        if (!avail) break;
+        if (len + avail > cap) { while (len + avail > cap) cap *= 2; buf = realloc(buf, cap + 1); }
+        if (!WinHttpReadData(req, buf + len, avail, &got)) { free(buf); goto fail; }
+        len += got;
+    }
+    buf[len] = 0;
+    *out = buf;
+    *out_len = len;
+    rc = 0;
+    goto done;
+
+fail:
+    fprintf(stderr, "macload: ошибка сети (WinHTTP %lu)\n", GetLastError());
+done:
+    if (req) WinHttpCloseHandle(req);
+    if (con) WinHttpCloseHandle(con);
+    if (ses) WinHttpCloseHandle(ses);
+    return rc;
+}
+
+/* ------------------------------------------------------------------ */
+/* SHA-256                                                             */
+/* ------------------------------------------------------------------ */
+
+static int sha256_hex(const void *data, size_t len, char hex[65])
+{
+    BCRYPT_ALG_HANDLE alg = NULL;
+    BCRYPT_HASH_HANDLE h = NULL;
+    unsigned char dig[32];
+    int ok = BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, NULL, 0) == 0 &&
+             BCryptCreateHash(alg, &h, NULL, 0, NULL, 0, 0) == 0 &&
+             BCryptHashData(h, (PUCHAR)data, (ULONG)len, 0) == 0 &&
+             BCryptFinishHash(h, dig, 32, 0) == 0;
+    if (h) BCryptDestroyHash(h);
+    if (alg) BCryptCloseAlgorithmProvider(alg, 0);
+    if (!ok) return -1;
+    for (int i = 0; i < 32; i++) sprintf(hex + i * 2, "%02x", dig[i]);
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* Поиск новой версии                                                  */
+/* ------------------------------------------------------------------ */
+
+typedef struct {
+    int ver[3];
+    const char *tag, *name, *body, *page;
+    const char *url, *digest;       /* файл macload.exe; NULL, если его нет в релизе */
+    long long size;
+} release_info;
+
+static int find_latest(release_info *ri)
+{
+    wchar_t url[2048];
+    const char *env = getenv("MACLOAD_UPDATE_URL");     /* для тестов: свой сервер */
+    if (env && *env) MultiByteToWideChar(CP_UTF8, 0, env, -1, url, 2048);
+    else wcscpy(url, RELEASES_URL);
+
+    char *json; size_t len;
+    if (http_get(url, &json, &len) < 0) return -1;
+    const char *p = json;
+    jval *root = j_value(&p, 0);
+    if (!root || root->t != J_ARR) { fprintf(stderr, "macload: не удалось разобрать ответ GitHub\n"); return -1; }
+
+    memset(ri, 0, sizeof *ri);
+    int found = 0;
+    for (int i = 0; i < root->n; i++) {
+        jval *r = root->items[i];
+        jval *draft = j_get(r, "draft");
+        if (draft && draft->t == J_BOOL && draft->b) continue;
+        const char *tag = j_str(r, "tag_name");
+        int v[3];
+        if (!tag || !parse_ver(tag, v)) continue;
+        if (found && cmp_ver(v, ri->ver) <= 0) continue;
+        found = 1;
+        memcpy(ri->ver, v, sizeof v);
+        ri->tag = tag;
+        ri->name = j_str(r, "name");
+        ri->body = j_str(r, "body");
+        ri->page = j_str(r, "html_url");
+        ri->url = ri->digest = NULL;
+        jval *assets = j_get(r, "assets");
+        for (int k = 0; assets && assets->t == J_ARR && k < assets->n; k++) {
+            const char *an = j_str(assets->items[k], "name");
+            if (an && !_stricmp(an, ASSET_NAME)) {
+                ri->url = j_str(assets->items[k], "browser_download_url");
+                ri->digest = j_str(assets->items[k], "digest");
+                jval *sz = j_get(assets->items[k], "size");
+                ri->size = sz && sz->t == J_NUM ? atoll(sz->s) : 0;
+            }
+        }
+    }
+    if (!found) { fprintf(stderr, "macload: в репозитории нет релизов с версией в теге\n"); return -1; }
+    return 0;
+}
+
+static void print_release(const release_info *ri)
+{
+    printf("Новая версия: %d.%d.%d (тег %s%s%s)\n", ri->ver[0], ri->ver[1], ri->ver[2], ri->tag,
+           ri->name ? ", " : "", ri->name ? ri->name : "");
+    if (ri->body && *ri->body) {
+        printf("Что нового:\n");
+        const char *s = ri->body;
+        for (int line = 0; *s && line < 12; line++) {
+            const char *e = strchr(s, '\n');
+            int n = e ? (int)(e - s) : (int)strlen(s);
+            if (n && s[n - 1] == '\r') n--;
+            printf("  %.*s\n", n, s);
+            if (!e) break;
+            s = e + 1;
+        }
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* Пробный запуск скачанного файла                                     */
+/* ------------------------------------------------------------------ */
+
+static int probe_version(const wchar_t *exe, char *out, size_t outsz)
+{
+    SECURITY_ATTRIBUTES sa = { sizeof sa, NULL, TRUE };
+    HANDLE rd, wr;
+    if (!CreatePipe(&rd, &wr, &sa, 0)) return -1;
+    SetHandleInformation(rd, HANDLE_FLAG_INHERIT, 0);
+    STARTUPINFOW si;
+    memset(&si, 0, sizeof si);
+    si.cb = sizeof si;
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdOutput = wr;
+    si.hStdError = wr;
+    si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    PROCESS_INFORMATION pi;
+    wchar_t cmd[MAX_PATH + 32];
+    swprintf(cmd, MAX_PATH + 32, L"\"%ls\" --version", exe);
+    BOOL ok = CreateProcessW(exe, cmd, NULL, NULL, TRUE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi);
+    CloseHandle(wr);
+    if (!ok) { CloseHandle(rd); return -1; }
+    DWORD n, total = 0;
+    while (total + 1 < outsz && ReadFile(rd, out + total, (DWORD)(outsz - 1 - total), &n, NULL) && n) total += n;
+    out[total] = 0;
+    CloseHandle(rd);
+    DWORD wait = WaitForSingleObject(pi.hProcess, 10000);
+    DWORD code = 1;
+    if (wait == WAIT_OBJECT_0) GetExitCodeProcess(pi.hProcess, &code);
+    else TerminateProcess(pi.hProcess, 1);
+    CloseHandle(pi.hProcess);
+    CloseHandle(pi.hThread);
+    return code == 0 ? 0 : -1;
+}
+
+static int confirm(void)
+{
+    printf("Установить? [y/N] ");
+    fflush(stdout);
+    char line[32];
+    if (!fgets(line, sizeof line, stdin)) return 0;
+    return line[0] == 'y' || line[0] == 'Y' || !strncmp(line, "д", 2) || !strncmp(line, "Д", 2);
+}
+
+/* ------------------------------------------------------------------ */
+/* Команды                                                             */
+/* ------------------------------------------------------------------ */
+
+static void self_paths(wchar_t *exe, wchar_t *newp, wchar_t *oldp)
+{
+    GetModuleFileNameW(NULL, exe, MAX_PATH);
+    swprintf(newp, MAX_PATH + 8, L"%ls.new", exe);
+    swprintf(oldp, MAX_PATH + 8, L"%ls.old", exe);
+}
+
+void update_cleanup(void)
+{
+    wchar_t exe[MAX_PATH], n[MAX_PATH + 8], o[MAX_PATH + 8];
+    self_paths(exe, n, o);
+    DeleteFileW(o);     /* остаток прошлого обновления; если файла нет — ничего страшного */
+}
+
+int update_check(void)
+{
+    int cur[3];
+    parse_ver(MACLOAD_VERSION, cur);
+    printf("Текущая версия: %s\n", MACLOAD_VERSION);
+    release_info ri;
+    if (find_latest(&ri) < 0) return 1;
+    if (cmp_ver(ri.ver, cur) <= 0) {
+        printf("Обновлений нет: последняя версия на GitHub — %d.%d.%d (%s)\n", ri.ver[0], ri.ver[1], ri.ver[2], ri.tag);
+        return 0;
+    }
+    print_release(&ri);
+    if (!ri.url) printf("В релизе нет файла %s — обновить автоматически не получится, скачайте архив: %s\n",
+                        ASSET_NAME, ri.page ? ri.page : "");
+    else printf("Установить: macload --update\n");
+    return 0;
+}
+
+int update_install(int assume_yes)
+{
+    int cur[3];
+    parse_ver(MACLOAD_VERSION, cur);
+    printf("Текущая версия: %s\n", MACLOAD_VERSION);
+    release_info ri;
+    if (find_latest(&ri) < 0) return 1;
+    if (cmp_ver(ri.ver, cur) <= 0) {
+        printf("Обновлений нет: у вас последняя версия.\n");
+        return 0;
+    }
+    print_release(&ri);
+    if (!ri.url) {
+        fprintf(stderr, "macload: в релизе %s нет файла %s — скачайте архив вручную: %s\n",
+                ri.tag, ASSET_NAME, ri.page ? ri.page : "");
+        return 1;
+    }
+    if (!assume_yes && !confirm()) { printf("Отменено.\n"); return 0; }
+
+    printf("Скачиваю %s...\n", ri.url);
+    wchar_t wurl[2048];
+    MultiByteToWideChar(CP_UTF8, 0, ri.url, -1, wurl, 2048);
+    char *data; size_t len;
+    if (http_get(wurl, &data, &len) < 0) return 1;
+
+    if (len < 2 || data[0] != 'M' || data[1] != 'Z') {
+        fprintf(stderr, "macload: скачанный файл — не программа Windows, обновление отменено\n");
+        return 1;
+    }
+    if (ri.size && (long long)len != ri.size) {
+        fprintf(stderr, "macload: размер не совпал (%zu вместо %lld), обновление отменено\n", len, ri.size);
+        return 1;
+    }
+    char hex[65];
+    if (ri.digest && !strncmp(ri.digest, "sha256:", 7)) {
+        if (sha256_hex(data, len, hex) < 0 || _stricmp(hex, ri.digest + 7)) {
+            fprintf(stderr, "macload: контрольная сумма SHA-256 не совпала, обновление отменено\n");
+            return 1;
+        }
+        printf("SHA-256 совпадает: %.16s…\n", hex);
+    } else {
+        printf("GitHub не сообщил контрольную сумму — проверяю только размер и формат.\n");
+    }
+
+    wchar_t exe[MAX_PATH], newp[MAX_PATH + 8], oldp[MAX_PATH + 8];
+    self_paths(exe, newp, oldp);
+    HANDLE f = CreateFileW(newp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    DWORD w = 0;
+    if (f == INVALID_HANDLE_VALUE || !WriteFile(f, data, (DWORD)len, &w, NULL) || w != len) {
+        if (f != INVALID_HANDLE_VALUE) CloseHandle(f);
+        DeleteFileW(newp);
+        fprintf(stderr, "macload: не удалось записать файл рядом с macload.exe (ошибка %lu).\n"
+                        "Если программа лежит в Program Files — запустите обновление от имени администратора.\n",
+                GetLastError());
+        return 1;
+    }
+    CloseHandle(f);
+
+    char out[256];
+    int nv[3];
+    if (probe_version(newp, out, sizeof out) < 0 || strncmp(out, "macload ", 8) ||
+        !parse_ver(out + 8, nv) || cmp_ver(nv, ri.ver)) {
+        DeleteFileW(newp);
+        fprintf(stderr, "macload: новая версия не прошла пробный запуск, обновление отменено\n");
+        return 1;
+    }
+
+    DeleteFileW(oldp);
+    if (!MoveFileExW(exe, oldp, MOVEFILE_REPLACE_EXISTING)) {
+        DeleteFileW(newp);
+        fprintf(stderr, "macload: не удалось переименовать текущий файл (ошибка %lu)\n", GetLastError());
+        return 1;
+    }
+    if (!MoveFileExW(newp, exe, 0)) {
+        DWORD e = GetLastError();
+        MoveFileExW(oldp, exe, 0);     /* откат */
+        DeleteFileW(newp);
+        fprintf(stderr, "macload: не удалось установить новый файл (ошибка %lu), оставлена старая версия\n", e);
+        return 1;
+    }
+    printf("Готово: macload обновлён до %d.%d.%d.\n", nv[0], nv[1], nv[2]);
+    return 0;
+}

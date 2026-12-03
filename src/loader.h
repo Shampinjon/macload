@@ -66,6 +66,12 @@ void *shim_lookup(const char *name);
 int   tlv_register(const void *tmpl, size_t size, size_t align);
 void  m_tlv_get_addr(void);
 int   macho_setup_tlv(macho_image *img);
+
+/* update.c */
+const char *macload_version(void);
+void  update_cleanup(void);
+int   update_check(void);
+int   update_install(int assume_yes);
 void  libsys_init(void);
 char **libsys_environ(void);
 wchar_t *u8_to_w(const char *s);

@@ -13,7 +13,12 @@
 | Заголовок | `Pre-alpha <версия>` | `Pre-alpha 0.0.2` |
 | Описание | коротко, на двух языках: строка по-русски, затем по-английски | `Начальная версия программы` / `Initial version of the program` |
 | Флаг | Pre-release | |
-| Архив | `macload-<версия>-prealpha.zip`, собирается `tools/package.sh <версия>-prealpha` | `macload-0.0.2-prealpha.zip` |
+| Архив | `macload-<версия>-prealpha.zip` | `macload-0.0.2-prealpha.zip` |
+| Отдельный файл | `macload.exe` — обязательно прикладывать к релизу: его скачивает `macload --update` | |
+
+Версия хранится в файле `VERSION` (например `0.0.3-prealpha`): её печатает `macload --version`,
+а `--update` сравнивает её с числами из тега. `tools/package.sh` без аргументов собирает
+`dist/macload-<VERSION>.zip` и `dist/macload.exe`. Перед релизом поднимите `VERSION`.
 
 Префиксы и заголовки для стадий после пре-альфы (альфа, бета, стабильная) пока не
 выбраны: спросить владельца, а не придумывать.
