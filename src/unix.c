@@ -1,0 +1,513 @@
+/*
+ * unix.c — разные POSIX-функции: временные файлы, лимиты, группы, деревья
+ * поиска (tsearch), mmap, числа intmax/long double, заглушки сети.
+ */
+#include <windows.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <io.h>
+#include <inttypes.h>
+#include <time.h>
+#include <math.h>
+#include "loader.h"
+
+#define SET_ERRNO(e) (*libsys_errno_ptr() = (e))
+int *libsys_errno_ptr(void);
+void libsys_set_errno_from_win32(DWORD e);
+int  libsys_open(const char *path, int flags, int mode);
+
+/* ------------------------------------------------------------------ */
+/* Числа                                                               */
+/* ------------------------------------------------------------------ */
+
+SYSV static intmax_t m_strtoimax(const char *s, char **e, int b) { errno = 0; intmax_t r = strtoimax(s, e, b); if (errno == ERANGE) SET_ERRNO(34); return r; }
+SYSV static uintmax_t m_strtoumax(const char *s, char **e, int b) { errno = 0; uintmax_t r = strtoumax(s, e, b); if (errno == ERANGE) SET_ERRNO(34); return r; }
+SYSV static long double m_strtold(const char *s, char **e) { return strtold(s, e); }
+SYSV static long double m_frexpl(long double x, int *e) { return frexpl(x, e); }
+SYSV static long double m_ldexpl(long double x, int e) { return ldexpl(x, e); }
+typedef struct { intmax_t quot, rem; } mac_imaxdiv;
+SYSV static mac_imaxdiv m_imaxdiv(intmax_t a, intmax_t b) { mac_imaxdiv r = { a / b, a % b }; return r; }
+
+/* ------------------------------------------------------------------ */
+/* Строки                                                              */
+/* ------------------------------------------------------------------ */
+
+SYSV static char *m_strcasestr(const char *h, const char *n)
+{
+    size_t nl = strlen(n);
+    if (!nl) return (char *)h;
+    for (; *h; h++) if (!_strnicmp(h, n, nl)) return (char *)h;
+    return NULL;
+}
+SYSV static int   m_strcoll(const char *a, const char *b) { return strcmp(a, b); }
+SYSV static size_t m_strxfrm(char *d, const char *s, size_t n) { size_t l = strlen(s); if (n) { strncpy(d, s, n); d[n - 1] = 0; } return l; }
+SYSV static char *m_stpcpy(char *d, const char *s) { size_t l = strlen(s); memcpy(d, s, l + 1); return d + l; }
+SYSV static char *m_stpncpy(char *d, const char *s, size_t n)
+{
+    size_t l = strnlen(s, n);
+    memcpy(d, s, l);
+    memset(d + l, 0, n - l);
+    return d + l;
+}
+SYSV static char *m___strncpy_chk(char *d, const char *s, size_t n, size_t dl)
+{
+    if (n > dl) { fprintf(stderr, "*** buffer overflow detected ***\n"); exit_signal(6); }
+    return strncpy(d, s, n);
+}
+SYSV static char *m___stpcpy_chk(char *d, const char *s, size_t dl)
+{
+    size_t l = strlen(s);
+    if (l + 1 > dl) { fprintf(stderr, "*** buffer overflow detected ***\n"); exit_signal(6); }
+    memcpy(d, s, l + 1);
+    return d + l;
+}
+SYSV static char *m___strncat_chk(char *d, const char *s, size_t n, size_t dl) { return strncat(d, s, n); }
+
+/* ------------------------------------------------------------------ */
+/* stdio: функции, которые зовут макросы Apple putc/getc               */
+/* ------------------------------------------------------------------ */
+/*
+ * putc() в заголовках Apple — макрос, работающий с полями FILE Apple; на
+ * нашем (msvcrt) FILE он всегда уходит в __swbuf. getc() — в __srget, причём
+ * поля _r/_p Apple совпадают по смещениям с _cnt/_ptr msvcrt, так что
+ * быстрый путь макроса и _filbuf msvcrt согласованы.
+ */
+
+SYSV static int m___swbuf(int c, FILE *f) { return fputc(c, f); }
+SYSV static int m___srget(FILE *f) { return _filbuf(f); }
+SYSV static int m_fpurge(FILE *f) { f->_cnt = 0; f->_ptr = f->_base; return 0; }
+
+/* ------------------------------------------------------------------ */
+/* Временные файлы                                                     */
+/* ------------------------------------------------------------------ */
+
+static void fill_template(char *x, size_t n)
+{
+    static const char abc[] = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+    static unsigned long long seq;
+    LARGE_INTEGER t;
+    QueryPerformanceCounter(&t);
+    unsigned long long v = (unsigned long long)t.QuadPart ^ ((unsigned long long)GetCurrentProcessId() << 32) ^ (++seq * 0x9E3779B97F4A7C15ull);
+    for (size_t i = 0; i < n; i++) {
+        v = v * 6364136223846793005ull + 1442695040888963407ull;
+        x[i] = abc[(v >> 33) % 62];
+    }
+}
+
+static char *template_x(char *t, int suffix, size_t *n)
+{
+    size_t l = strlen(t);
+    if ((size_t)suffix > l) return NULL;
+    char *end = t + l - suffix, *p = end;
+    while (p > t && p[-1] == 'X') p--;
+    *n = (size_t)(end - p);
+    return *n >= 1 ? p : NULL;
+}
+
+SYSV static int m_mkstemps(char *t, int suffix)
+{
+    size_t n;
+    char *x = template_x(t, suffix, &n);
+    if (!x) { SET_ERRNO(22); return -1; }
+    for (int tries = 0; tries < 100; tries++) {
+        fill_template(x, n);
+        int fd = libsys_open(t, 0x2 | 0x200 | 0x800, 0600);   /* O_RDWR|O_CREAT|O_EXCL */
+        if (fd >= 0 || *libsys_errno_ptr() != 17) return fd;
+    }
+    return -1;
+}
+SYSV static int m_mkstemp(char *t) { return m_mkstemps(t, 0); }
+SYSV static int m_mkostemp(char *t, int flags) { return m_mkstemp(t); }
+
+SYSV static char *m_mkdtemp(char *t)
+{
+    size_t n;
+    char *x = template_x(t, 0, &n);
+    if (!x) { SET_ERRNO(22); return NULL; }
+    for (int tries = 0; tries < 100; tries++) {
+        fill_template(x, n);
+        wchar_t *w = path_to_win(t);
+        BOOL ok = CreateDirectoryW(w, NULL);
+        DWORD e = GetLastError();
+        free(w);
+        if (ok) return t;
+        if (e != ERROR_ALREADY_EXISTS) { libsys_set_errno_from_win32(e); return NULL; }
+    }
+    return NULL;
+}
+
+SYSV static char *m_mktemp(char *t)
+{
+    size_t n;
+    char *x = template_x(t, 0, &n);
+    if (!x) { SET_ERRNO(22); return NULL; }
+    for (int tries = 0; tries < 100; tries++) {
+        fill_template(x, n);
+        wchar_t *w = path_to_win(t);
+        DWORD a = GetFileAttributesW(w);
+        free(w);
+        if (a == INVALID_FILE_ATTRIBUTES) return t;
+    }
+    t[0] = 0;
+    return t;
+}
+
+/* ------------------------------------------------------------------ */
+/* Права, ссылки                                                       */
+/* ------------------------------------------------------------------ */
+
+SYSV static int m_faccessat(int dirfd, const char *path, int mode, int flags)
+{
+    if (dirfd != -2 && path[0] != '/') { SET_ERRNO(78); return -1; }   /* только AT_FDCWD */
+    wchar_t *w = path_to_win(path);
+    DWORD a = GetFileAttributesW(w);
+    free(w);
+    if (a == INVALID_FILE_ATTRIBUTES) { libsys_set_errno_from_win32(GetLastError()); return -1; }
+    if ((mode & 2) && (a & FILE_ATTRIBUTE_READONLY) && !(a & FILE_ATTRIBUTE_DIRECTORY)) { SET_ERRNO(13); return -1; }
+    return 0;
+}
+SYSV static int m_fchmod(int fd, int mode) { return 0; }
+SYSV static int m_chown(const char *p, int u, int g) { return 0; }
+SYSV static int m_fchown(int fd, int u, int g) { return 0; }
+SYSV static int m_symlink(const char *target, const char *link) { SET_ERRNO(1); return -1; }   /* EPERM */
+SYSV static int m_link(const char *a, const char *b)
+{
+    wchar_t *wa = path_to_win(a), *wb = path_to_win(b);
+    BOOL ok = CreateHardLinkW(wb, wa, NULL);
+    DWORD e = GetLastError();
+    free(wa); free(wb);
+    if (!ok) { libsys_set_errno_from_win32(e); return -1; }
+    return 0;
+}
+SYSV static int m_fsync(int fd) { _commit(fd); return 0; }
+SYSV static int m_ftruncate(int fd, long long len) { if (_chsize_s(fd, len)) { SET_ERRNO(22); return -1; } return 0; }
+SYSV static int m_truncate(const char *p, long long len)
+{
+    int fd = libsys_open(p, 1, 0);
+    if (fd < 0) return -1;
+    int r = m_ftruncate(fd, len);
+    _close(fd);
+    return r;
+}
+
+/* ------------------------------------------------------------------ */
+/* Лимиты, время процесса, система                                     */
+/* ------------------------------------------------------------------ */
+
+#define RLIM_INF 0x7fffffffffffffffull
+typedef struct { uint64_t cur, max; } mac_rlimit;
+static mac_rlimit g_rlim[16];
+static int g_rlim_init;
+
+static void rlim_init(void)
+{
+    if (g_rlim_init) return;
+    for (int i = 0; i < 16; i++) g_rlim[i].cur = g_rlim[i].max = RLIM_INF;
+    g_rlim[3].cur = 8 << 20;            /* RLIMIT_STACK */
+    g_rlim[3].max = 64 << 20;
+    g_rlim[8].cur = g_rlim[8].max = 2048;  /* RLIMIT_NOFILE */
+    g_rlim[7].cur = g_rlim[7].max = 2048;  /* RLIMIT_NPROC */
+    g_rlim[4].cur = 0;                  /* RLIMIT_CORE */
+    g_rlim_init = 1;
+}
+SYSV static int m_getrlimit(int r, mac_rlimit *out)
+{
+    rlim_init();
+    if (r < 0 || r >= 16) { SET_ERRNO(22); return -1; }
+    *out = g_rlim[r];
+    return 0;
+}
+SYSV static int m_setrlimit(int r, const mac_rlimit *in)
+{
+    rlim_init();
+    if (r < 0 || r >= 16) { SET_ERRNO(22); return -1; }
+    g_rlim[r] = *in;
+    return 0;
+}
+
+typedef struct { int64_t sec; int32_t usec; int32_t pad; } mac_timeval;
+typedef struct { mac_timeval utime, stime; int64_t rest[14]; } mac_rusage;
+
+static void ft_to_tv(FILETIME f, mac_timeval *tv)
+{
+    ULONGLONG t = ((ULONGLONG)f.dwHighDateTime << 32 | f.dwLowDateTime) / 10;   /* мкс */
+    tv->sec = (int64_t)(t / 1000000);
+    tv->usec = (int32_t)(t % 1000000);
+    tv->pad = 0;
+}
+SYSV static int m_getrusage(int who, mac_rusage *ru)
+{
+    memset(ru, 0, sizeof *ru);
+    if (who == 0) {                     /* RUSAGE_SELF */
+        FILETIME c, e, k, u;
+        if (GetProcessTimes(GetCurrentProcess(), &c, &e, &k, &u)) { ft_to_tv(u, &ru->utime); ft_to_tv(k, &ru->stime); }
+    }
+    return 0;
+}
+
+typedef struct { int64_t utime, stime, cutime, cstime; } mac_tms;
+SYSV static uint64_t m_times(mac_tms *t)
+{
+    FILETIME c, e, k, u;
+    memset(t, 0, sizeof *t);
+    if (GetProcessTimes(GetCurrentProcess(), &c, &e, &k, &u)) {
+        t->utime = (int64_t)(((ULONGLONG)u.dwHighDateTime << 32 | u.dwLowDateTime) / 100000);   /* 100 тиков/с */
+        t->stime = (int64_t)(((ULONGLONG)k.dwHighDateTime << 32 | k.dwLowDateTime) / 100000);
+    }
+    return GetTickCount64() / 10;
+}
+
+SYSV static size_t m_confstr(int name, char *buf, size_t len)
+{
+    const char *v;
+    switch (name) {
+    case 1: v = "/usr/bin:/bin:/usr/sbin:/sbin"; break;   /* _CS_PATH */
+    case 65537: v = "/tmp/"; break;                       /* _CS_DARWIN_USER_TEMP_DIR */
+    default: SET_ERRNO(22); return 0;
+    }
+    size_t n = strlen(v) + 1;
+    if (buf && len) { strncpy(buf, v, len); buf[len - 1] = 0; }
+    return n;
+}
+
+SYSV static int m_gethostname(char *buf, size_t len)
+{
+    char name[256];
+    DWORD n = sizeof name;
+    if (!GetComputerNameExA(ComputerNameDnsHostname, name, &n)) strcpy(name, "localhost");
+    for (char *p = name; *p; p++) if (*p >= 'A' && *p <= 'Z') *p += 32;
+    if (strlen(name) + 1 > len) { SET_ERRNO(63); return -1; }
+    strcpy(buf, name);
+    return 0;
+}
+
+SYSV static int m_getdtablesize(void) { return 2048; }
+SYSV static void m_tzset(void) { _tzset(); }
+
+typedef struct { char sysname[256], nodename[256], release[256], version[256], machine[256]; } mac_utsname;
+SYSV static int m_uname(mac_utsname *u)
+{
+    memset(u, 0, sizeof *u);
+    strcpy(u->sysname, "Darwin");
+    m_gethostname(u->nodename, sizeof u->nodename);
+    strcpy(u->release, "23.0.0");
+    strcpy(u->version, "Darwin Kernel Version 23.0.0 (macload)");
+    strcpy(u->machine, "x86_64");
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* Пользователи и группы: один пользователь, одна группа staff (20)    */
+/* ------------------------------------------------------------------ */
+
+typedef struct { char *name, *passwd; uint32_t gid; uint32_t pad; char **mem; } mac_group;
+static char g_staff[] = "staff", g_star[] = "*";
+static char *g_nomem[1];
+static mac_group g_grp;
+static int g_grent_pos;
+
+static mac_group *group_for(uint32_t gid)
+{
+    g_grp.name = g_staff; g_grp.passwd = g_star; g_grp.gid = gid; g_grp.mem = g_nomem;
+    return &g_grp;
+}
+SYSV static mac_group *m_getgrgid(uint32_t gid) { return group_for(gid); }
+SYSV static mac_group *m_getgrnam(const char *n) { return !strcmp(n, "staff") ? group_for(20) : NULL; }
+SYSV static mac_group *m_getgrent(void) { return g_grent_pos++ == 0 ? group_for(20) : NULL; }
+SYSV static void m_setgrent(void) { g_grent_pos = 0; }
+SYSV static void m_endgrent(void) { g_grent_pos = 0; }
+SYSV static int m_getgroups(int n, uint32_t *list)
+{
+    if (n == 0) return 1;
+    if (n < 1) { SET_ERRNO(22); return -1; }
+    list[0] = 20;
+    return 1;
+}
+SYSV static int m_setuid(uint32_t u) { return 0; }
+SYSV static int m_setgid(uint32_t g) { return 0; }
+SYSV static int m_seteuid(uint32_t u) { return 0; }
+SYSV static int m_setegid(uint32_t g) { return 0; }
+SYSV static int m_setreuid(uint32_t a, uint32_t b) { return 0; }
+SYSV static int m_setregid(uint32_t a, uint32_t b) { return 0; }
+SYSV static int m_initgroups(const char *n, int g) { return 0; }
+
+/* ------------------------------------------------------------------ */
+/* Сеть: пока нет (bash /dev/tcp, getaddrinfo — честные ошибки)        */
+/* ------------------------------------------------------------------ */
+
+SYSV static void *m_getservent(void) { return NULL; }
+SYSV static void  m_setservent(int stay) { }
+SYSV static void  m_endservent(void) { }
+SYSV static void *m_getservbyname(const char *n, const char *p) { return NULL; }
+SYSV static void *m_getservbyport(int port, const char *p) { return NULL; }
+SYSV static int   m_socket(int d, int t, int p) { SET_ERRNO(47); return -1; }   /* EAFNOSUPPORT */
+SYSV static int   m_connect(int s, const void *a, unsigned l) { SET_ERRNO(38); return -1; }   /* ENOTSOCK */
+SYSV static int   m_getpeername(int s, void *a, unsigned *l) { SET_ERRNO(38); return -1; }
+SYSV static int   m_getaddrinfo(const char *h, const char *s, const void *hints, void **res) { *res = NULL; return 4; }  /* EAI_FAIL */
+SYSV static void  m_freeaddrinfo(void *ai) { }
+SYSV static const char *m_gai_strerror(int e) { return "сеть в macload пока не поддерживается"; }
+
+/* ------------------------------------------------------------------ */
+/* tsearch / tfind / tdelete / twalk                                   */
+/* ------------------------------------------------------------------ */
+
+typedef struct tnode { const void *key; struct tnode *left, *right; } tnode;
+
+SYSV static void *m_tsearch(const void *key, void **rootp, void *cmp)
+{
+    if (!rootp) return NULL;
+    tnode **p = (tnode **)rootp;
+    while (*p) {
+        int c = sysv_call2(cmp, key, (*p)->key);
+        if (!c) return *p;
+        p = c < 0 ? &(*p)->left : &(*p)->right;
+    }
+    tnode *n = malloc(sizeof *n);
+    if (!n) return NULL;
+    n->key = key; n->left = n->right = NULL;
+    *p = n;
+    return n;
+}
+
+SYSV static void *m_tfind(const void *key, void *const *rootp, void *cmp)
+{
+    if (!rootp) return NULL;
+    tnode *n = *(tnode *const *)rootp;
+    while (n) {
+        int c = sysv_call2(cmp, key, n->key);
+        if (!c) return n;
+        n = c < 0 ? n->left : n->right;
+    }
+    return NULL;
+}
+
+SYSV static void *m_tdelete(const void *key, void **rootp, void *cmp)
+{
+    if (!rootp || !*rootp) return NULL;
+    tnode **p = (tnode **)rootp, *parent = NULL;
+    while (*p) {
+        int c = sysv_call2(cmp, key, (*p)->key);
+        if (!c) break;
+        parent = *p;
+        p = c < 0 ? &(*p)->left : &(*p)->right;
+    }
+    if (!*p) return NULL;
+    tnode *d = *p;
+    if (!d->left) *p = d->right;
+    else if (!d->right) *p = d->left;
+    else {
+        tnode **m = &d->right;                  /* наименьший в правом поддереве */
+        while ((*m)->left) m = &(*m)->left;
+        tnode *s = *m;
+        *m = s->right;
+        s->left = d->left;
+        s->right = d->right;
+        *p = s;
+    }
+    free(d);
+    return parent ? (void *)parent : (void *)rootp;
+}
+
+static void walk(tnode *n, void *action, int level)
+{
+    if (!n) return;
+    if (!n->left && !n->right) { sysv_call3(action, n, (void *)3, (void *)(intptr_t)level); return; }   /* leaf */
+    sysv_call3(action, n, (void *)0, (void *)(intptr_t)level);   /* preorder */
+    walk(n->left, action, level + 1);
+    sysv_call3(action, n, (void *)1, (void *)(intptr_t)level);   /* postorder */
+    walk(n->right, action, level + 1);
+    sysv_call3(action, n, (void *)2, (void *)(intptr_t)level);   /* endorder */
+}
+SYSV static void m_twalk(const void *root, void *action) { walk((tnode *)root, action, 0); }
+
+/* ------------------------------------------------------------------ */
+/* mmap: анонимная память и чтение файла в память (MAP_SHARED не пишет) */
+/* ------------------------------------------------------------------ */
+
+#define MAP_FAILED_ ((void *)-1)
+static struct { void *addr; size_t size; } g_maps[512];
+static int g_nmaps;
+
+static DWORD prot_win(int prot)
+{
+    switch (prot & 7) {
+    case 0: return PAGE_NOACCESS;
+    case 1: return PAGE_READONLY;
+    case 2: case 3: return PAGE_READWRITE;
+    case 4: case 5: return PAGE_EXECUTE_READ;
+    default: return PAGE_EXECUTE_READWRITE;
+    }
+}
+
+SYSV static void *m_mmap(void *addr, size_t len, int prot, int flags, int fd, long long off)
+{
+    if (!len) { SET_ERRNO(22); return MAP_FAILED_; }
+    if (flags & 0x10) { SET_ERRNO(12); return MAP_FAILED_; }   /* MAP_FIXED не умеем */
+    uint8_t *p = vm_alloc(len, PAGE_READWRITE);
+    if (!p) { SET_ERRNO(12); return MAP_FAILED_; }
+    if (!(flags & 0x1000) && fd >= 0) {          /* из файла */
+        long long saved = _lseeki64(fd, 0, SEEK_CUR);
+        if (_lseeki64(fd, off, SEEK_SET) < 0) { vm_free(p, len); SET_ERRNO(9); return MAP_FAILED_; }
+        size_t done = 0;
+        while (done < len) {
+            int r = _read(fd, p + done, (unsigned)(len - done > 0x40000000 ? 0x40000000 : len - done));
+            if (r <= 0) break;
+            done += (size_t)r;
+        }
+        _lseeki64(fd, saved, SEEK_SET);
+    }
+    DWORD old;
+    if ((prot & 7) != 3) VirtualProtect(p, len, prot_win(prot), &old);
+    if (g_nmaps < 512) { g_maps[g_nmaps].addr = p; g_maps[g_nmaps].size = len; g_nmaps++; }
+    return p;
+}
+
+SYSV static int m_munmap(void *addr, size_t len)
+{
+    for (int i = 0; i < g_nmaps; i++)
+        if (g_maps[i].addr == addr) {
+            vm_free(addr, g_maps[i].size);
+            g_maps[i] = g_maps[--g_nmaps];
+            return 0;
+        }
+    return 0;      /* часть отображения — оставляем как есть */
+}
+SYSV static int m_mprotect(void *addr, size_t len, int prot)
+{
+    DWORD old;
+    if (!VirtualProtect(addr, len, prot_win(prot), &old)) { SET_ERRNO(22); return -1; }
+    return 0;
+}
+SYSV static int m_msync(void *a, size_t l, int f) { return 0; }
+SYSV static int m_madvise(void *a, size_t l, int f) { return 0; }
+
+#define F(sym, fn) { #sym, (void *)(fn) }
+const struct shim_entry unix_shims[] = {
+    F(_strtoimax, m_strtoimax), F(_strtoumax, m_strtoumax), F(_strtold, m_strtold),
+    F(_frexpl, m_frexpl), F(_ldexpl, m_ldexpl), F(_imaxdiv, m_imaxdiv),
+    F(_strcasestr, m_strcasestr), F(_strcoll, m_strcoll), F(_strxfrm, m_strxfrm),
+    F(_stpcpy, m_stpcpy), F(_stpncpy, m_stpncpy), F(___strncpy_chk, m___strncpy_chk),
+    F(___stpcpy_chk, m___stpcpy_chk), F(___strncat_chk, m___strncat_chk),
+    F(___swbuf, m___swbuf), F(___srget, m___srget), F(_fpurge, m_fpurge),
+    F(_mkstemp, m_mkstemp), F(_mkstemps, m_mkstemps), F(_mkostemp, m_mkostemp),
+    F(_mkdtemp, m_mkdtemp), F(_mktemp, m_mktemp),
+    F(_faccessat, m_faccessat), F(_fchmod, m_fchmod), F(_chown, m_chown), F(_lchown, m_chown),
+    F(_fchown, m_fchown), F(_symlink, m_symlink), F(_link, m_link), F(_fsync, m_fsync),
+    F(_ftruncate, m_ftruncate), F(_truncate, m_truncate),
+    F(_getrlimit, m_getrlimit), F(_setrlimit, m_setrlimit), F(_getrusage, m_getrusage),
+    F(_times, m_times), F(_confstr, m_confstr), F(_gethostname, m_gethostname),
+    F(_getdtablesize, m_getdtablesize), F(_tzset, m_tzset), F(_uname, m_uname),
+    F(_getgrgid, m_getgrgid), F(_getgrnam, m_getgrnam), F(_getgrent, m_getgrent),
+    F(_setgrent, m_setgrent), F(_endgrent, m_endgrent), F(_getgroups, m_getgroups),
+    F(_setuid, m_setuid), F(_setgid, m_setgid), F(_seteuid, m_seteuid), F(_setegid, m_setegid),
+    F(_setreuid, m_setreuid), F(_setregid, m_setregid), F(_initgroups, m_initgroups),
+    F(_getservent, m_getservent), F(_setservent, m_setservent), F(_endservent, m_endservent),
+    F(_getservbyname, m_getservbyname), F(_getservbyport, m_getservbyport),
+    F(_socket, m_socket), F(_connect, m_connect), F(_getpeername, m_getpeername),
+    F(_getaddrinfo, m_getaddrinfo), F(_freeaddrinfo, m_freeaddrinfo), F(_gai_strerror, m_gai_strerror),
+    F(_tsearch, m_tsearch), F(_tfind, m_tfind), F(_tdelete, m_tdelete), F(_twalk, m_twalk),
+    F(_mmap, m_mmap), F(_munmap, m_munmap), F(_mprotect, m_mprotect), F(_msync, m_msync),
+    F(_madvise, m_madvise),
+    { NULL, NULL }
+};

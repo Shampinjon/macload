@@ -15,6 +15,7 @@
 #include <string.h>
 #include <malloc.h>
 #include "loader.h"
+int *libsys_errno_ptr(void);
 
 #define M_EPERM      1
 #define M_ESRCH      3
@@ -463,7 +464,14 @@ SYSV static int m_gettimeofday(mac_timeval *tv, void *tz)
 
 SYSV static int m_nanosleep(const mac_timespec *req, mac_timespec *rem)
 {
-    Sleep((DWORD)(req->tv_sec * 1000 + req->tv_nsec / 1000000));
+    ULONGLONG ms = (ULONGLONG)req->tv_sec * 1000 + (ULONGLONG)(req->tv_nsec + 999999) / 1000000;
+    ULONGLONG end = GetTickCount64() + ms;
+    if (sig_wait(0, NULL, (DWORD)ms) == (DWORD)-1) {      /* прервал сигнал */
+        ULONGLONG now = GetTickCount64(), left = now < end ? end - now : 0;
+        if (rem) { rem->tv_sec = (int64_t)(left / 1000); rem->tv_nsec = (int64_t)(left % 1000) * 1000000; }
+        *libsys_errno_ptr() = 4;
+        return -1;
+    }
     if (rem) rem->tv_sec = rem->tv_nsec = 0;
     return 0;
 }

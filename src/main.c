@@ -32,6 +32,7 @@ static void console_utf8(void)
 
 void console_restore(void)
 {
+    tty_restore();
     if (g_old_out_cp) { SetConsoleOutputCP(g_old_out_cp); g_old_out_cp = 0; }
     if (g_old_in_cp)  { SetConsoleCP(g_old_in_cp); g_old_in_cp = 0; }
 }
@@ -122,6 +123,7 @@ static void program_start(void)
 static DWORD WINAPI run_thread(LPVOID param)
 {
     size_t size = (size_t)(uintptr_t)param;
+    sig_bind_thread();
     uint8_t *lo = vm_alloc(size, PAGE_READWRITE);
     if (!lo) program_start();          /* без арены — на обычном стеке потока */
     g_stack_lo = (uintptr_t)lo;

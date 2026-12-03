@@ -218,8 +218,20 @@ SYSV static char ***m__NSGetEnviron(void) { return &mac_environ; }
 int libsys_setenv_default(const char *name, const char *value) { return m_setenv(name, value, 0); }
 
 SYSV static int m_getpid(void) { return (int)GetCurrentProcessId(); }
-SYSV static unsigned m_sleep(unsigned s) { Sleep(s * 1000); return 0; }
-SYSV static int m_usleep(unsigned us) { Sleep(us / 1000); return 0; }
+SYSV static unsigned m_sleep(unsigned s)
+{
+    ULONGLONG end = GetTickCount64() + (ULONGLONG)s * 1000;
+    if (sig_wait(0, NULL, s * 1000) == (DWORD)-1) {
+        ULONGLONG now = GetTickCount64();
+        return now < end ? (unsigned)((end - now + 999) / 1000) : 0;
+    }
+    return 0;
+}
+SYSV static int m_usleep(unsigned us)
+{
+    if (sig_wait(0, NULL, (us + 999) / 1000) == (DWORD)-1) { mac_errno = 4; return -1; }
+    return 0;
+}
 
 /* ------------------------------------------------------------------ */
 /* Память                                                              */
@@ -532,13 +544,44 @@ int libsys_open(const char *path, int flags, int mode)
 }
 SYSV static int m_open(const char *path, int flags, int mode) { return libsys_open(path, flags, mode); }
 
-SYSV static long long m_read(int fd, void *b, size_t n)  { int r = _read(fd, b, (unsigned)n);  if (r < 0) set_err(); return r; }
-SYSV static long long m_write(int fd, const void *b, size_t n) { int r = _write(fd, b, (unsigned)n); if (r < 0) set_err(); return r; }
+/* read/write — безопасные точки для сигналов; чтение можно прервать (EINTR) */
+SYSV static long long m_read(int fd, void *b, size_t n)
+{
+    for (;;) {
+        if (sig_deliverable() && sig_check() == 2) { mac_errno = 4; return -1; }
+        if (n > 0x7fffffff) n = 0x7fffffff;
+        sig_io_begin();
+        int r = tty_read(fd, b, (unsigned)n);
+        sig_io_end();
+        if (r < 0) set_err();
+        if (r <= 0 && sig_deliverable()) {      /* прервали сигналом (Ctrl+C, kill) */
+            int s = sig_check();
+            if (s == 2) { mac_errno = 4; return -1; }
+            if (s == 1) continue;
+        }
+        if (r < 0 && errno == EPIPE) return 0;  /* закрытый с другой стороны pipe — конец данных */
+        return r;
+    }
+}
+SYSV static long long m_write(int fd, const void *b, size_t n)
+{
+    if (sig_deliverable() && sig_check() == 2) { mac_errno = 4; return -1; }
+    if (n > 0x7fffffff) n = 0x7fffffff;
+    int r = _write(fd, b, (unsigned)n);
+    if (r < 0) {
+        set_err();
+        if (errno == EPIPE || errno == EINVAL) {
+            /* писатель в закрытый pipe: SIGPIPE (по умолчанию — смерть) */
+            DWORD ty = GetFileType((HANDLE)_get_osfhandle(fd));
+            if (ty == FILE_TYPE_PIPE) { mac_errno = 32; sig_raise_self(13); }
+        }
+    }
+    return r;
+}
 SYSV static int  m_close(int fd) { int r = _close(fd); if (r < 0) set_err(); else fd_set_cloexec(fd, 0); return r; }
 SYSV static long long m_lseek(int fd, long long off, int wh) { long long r = _lseeki64(fd, off, wh); if (r < 0) set_err(); return r; }
 SYSV static int  m_unlink(const char *p) { wchar_t *w = path_to_win(p); int r = _wunlink(w); if (r < 0) set_err(); free(w); return r; }
 SYSV static int  m_access(const char *p, int m) { wchar_t *w = path_to_win(p); int r = _waccess(w, m & 6); if (r < 0) set_err(); free(w); return r; }  /* X_OK нет */
-SYSV static int  m_isatty(int fd) { return _isatty(fd); }
 
 /* ------------------------------------------------------------------ */
 /* Время и математика                                                  */
@@ -705,7 +748,6 @@ static const struct { const char *name; void *addr; } shims[] = {
     F(_lseek, m_lseek),
     F(_unlink, m_unlink),
     F(_access, m_access),
-    F(_isatty, m_isatty),
     /* время, математика */
     F(_time, m_time),
     F(_clock, m_clock),
@@ -736,8 +778,12 @@ static void *shim_lookup_exact(const char *name)
         if (!strcmp(e->name, name)) return e->addr;
     for (const struct shim_entry *e = posixfs_shims; e->name; e++)
         if (!strcmp(e->name, name)) return e->addr;
-    for (const struct shim_entry *e = process_shims; e->name; e++)
-        if (!strcmp(e->name, name)) return e->addr;
+    const struct shim_entry *const more[] = {
+        process_shims, signal_shims, tty_shims, unix_shims, wchar_shims, regex_shims, iconv_shims
+    };
+    for (size_t t = 0; t < sizeof more / sizeof more[0]; t++)
+        for (const struct shim_entry *e = more[t]; e->name; e++)
+            if (!strcmp(e->name, name)) return e->addr;
     for (const struct shim_entry *e = dyld_shims; e->name; e++)
         if (!strcmp(e->name, name)) return e->addr;
     return NULL;
@@ -768,6 +814,7 @@ void libsys_init(void)
 {
     proc_init();
     env_init();
+    tty_init();
     posixfs_init();
     libc_extra_init();
 

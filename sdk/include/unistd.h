@@ -23,6 +23,8 @@ int     isatty(int);
 pid_t   getpid(void);
 unsigned sleep(unsigned);
 int     usleep(unsigned);
+unsigned alarm(unsigned);
+int     pause(void);
 void    _exit(int) __attribute__((noreturn));
 long    sysconf(int);
 long    pathconf(const char *, int);

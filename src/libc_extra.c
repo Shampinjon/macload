@@ -179,10 +179,31 @@ static void ctype_init(void)
     }
 }
 
-SYSV static unsigned long m___maskrune(int c, unsigned long f)
+/* Классы символа: ASCII — по таблице; остальное (UTF-8 локаль) — по Windows */
+int locale_is_utf8(void);
+unsigned long mac_maskrune(int c, unsigned long f)
 {
-    return (c >= 0 && c < 256) ? (mac_default_rune_locale.runetype[c] & f) : 0;
+    if (c >= 0 && c < 128) return mac_default_rune_locale.runetype[c] & f;
+    if (c < 0 || !locale_is_utf8() || (c >= 0xD800 && c < 0xE000) || c > 0x10FFFF) return 0;
+    uint32_t t = 0;
+    if (c < 0x10000) {
+        WCHAR w = (WCHAR)c;
+        WORD t1 = 0;
+        if (!GetStringTypeW(CT_CTYPE1, &w, 1, &t1)) return 0;
+        if (t1 & C1_ALPHA) t |= CT_A;
+        if (t1 & C1_UPPER) t |= CT_U;
+        if (t1 & C1_LOWER) t |= CT_L;
+        if (t1 & C1_DIGIT) t |= CT_D;
+        if (t1 & C1_SPACE) t |= CT_S;
+        if (t1 & C1_BLANK) t |= CT_B;
+        if (t1 & C1_PUNCT) t |= CT_P;
+        if (t1 & C1_CNTRL) t |= CT_C;
+        if (t1 & (C1_ALPHA | C1_DIGIT | C1_PUNCT)) t |= CT_G;
+        if (!(t1 & C1_CNTRL)) t |= CT_R;
+    } else t = CT_A | CT_G | CT_R;
+    return t & f;
 }
+SYSV static unsigned long m___maskrune(int c, unsigned long f) { return mac_maskrune(c, f); }
 SYSV static int m___tolower(int c) { return (c >= 0 && c < 256) ? mac_default_rune_locale.maplower[c] : c; }
 SYSV static int m___toupper(int c) { return (c >= 0 && c < 256) ? mac_default_rune_locale.mapupper[c] : c; }
 SYSV static int m_tolower(int c) { return m___tolower(c); }
@@ -197,15 +218,6 @@ CT_FN(isprint, CT_R) CT_FN(isgraph, CT_G) CT_FN(iscntrl, CT_C) CT_FN(isblank, CT
 /* Локаль: поддерживаем только «C» — и честно его возвращаем          */
 /* ------------------------------------------------------------------ */
 
-SYSV static char *m_setlocale(int category, const char *loc)
-{
-    if (category < 0 || category > 6) { SET_ERRNO(22); return NULL; }
-    /* NULL — запрос; "", "C", "POSIX" и UTF-8-локали принимаем, работаем как "C".
-     * Windows-локаль не трогаем, чтобы printf не начал ставить запятую. */
-    (void)loc;
-    static char c_locale[] = "C";
-    return c_locale;
-}
 
 /* ------------------------------------------------------------------ */
 /* assert, raise, мелочи                                               */
@@ -222,14 +234,6 @@ SYSV static void m___assert_rtn(const char *func, const char *file, int line, co
     exit_signal(6);
 }
 
-SYSV static int m_raise(int sig)
-{
-    /* обработчиков сигналов пока нет: действие по умолчанию */
-    if (sig == 0 || sig == 16 || (sig >= 17 && sig <= 23) || sig == 28 || sig == 29) return 0;
-    fflush(NULL);
-    if (sig == 6) fprintf(stderr, "Abort trap: 6\n");
-    exit_signal(sig);
-}
 
 SYSV static void *m_memmem(const void *h, size_t hl, const void *n, size_t nl)
 {
@@ -725,7 +729,7 @@ const struct shim_entry extra_shims[] = {
     F(_isupper, m_isupper), F(_islower, m_islower), F(_isxdigit, m_isxdigit), F(_ispunct, m_ispunct),
     F(_isprint, m_isprint), F(_isgraph, m_isgraph), F(_iscntrl, m_iscntrl), F(_isblank, m_isblank),
     /* локаль, assert, сигналы */
-    F(_setlocale, m_setlocale), F(___assert_rtn, m___assert_rtn), F(_raise, m_raise),
+    F(___assert_rtn, m___assert_rtn),
     F(_memmem, m_memmem),
     /* время */
     F(_gmtime_r, m_gmtime_r), F(_gmtime, m_gmtime), F(_localtime_r, m_localtime_r),

@@ -182,8 +182,10 @@ call_on_stack:
  * (gcc 13 умеет это сам, но в части мест падает с internal compiler error.)
  */
     .globl  sysv_call2
+    .globl  sysv_call3
     .p2align 4
 sysv_call2:
+sysv_call3:
     pushq   %rdi
     pushq   %rsi
     subq    $168, %rsp
@@ -200,6 +202,7 @@ sysv_call2:
     movq    %rcx, %rax
     movq    %rdx, %rdi
     movq    %r8, %rsi
+    movq    %r9, %rdx
     callq   *%rax
     movdqu  0(%rsp), %xmm6
     movdqu  16(%rsp), %xmm7
@@ -215,3 +218,56 @@ sysv_call2:
     popq    %rsi
     popq    %rdi
     ret
+
+/*
+ * sigsetjmp/siglongjmp (и setjmp/longjmp): буфер Apple — int[38], нам хватает
+ * 80 байт: callee-saved регистры SysV, rsp, адрес возврата, mxcsr, x87 CW,
+ * флаг «сохранять маску» и сама маска (g_sig_blocked, signals.c).
+ */
+    .globl  m_sigsetjmp
+    .globl  m_setjmp
+    .p2align 4
+m_setjmp:
+    movl    $1, %esi
+m_sigsetjmp:
+    movq    %rbx, 0(%rdi)
+    movq    %rbp, 8(%rdi)
+    movq    %r12, 16(%rdi)
+    movq    %r13, 24(%rdi)
+    movq    %r14, 32(%rdi)
+    movq    %r15, 40(%rdi)
+    leaq    8(%rsp), %rcx
+    movq    %rcx, 48(%rdi)
+    movq    (%rsp), %rcx
+    movq    %rcx, 56(%rdi)
+    stmxcsr 64(%rdi)
+    fnstcw  68(%rdi)
+    movl    %esi, 72(%rdi)
+    movl    g_sig_blocked(%rip), %eax
+    movl    %eax, 76(%rdi)
+    xorl    %eax, %eax
+    ret
+
+    .globl  m_siglongjmp
+    .globl  m_longjmp
+    .p2align 4
+m_longjmp:
+m_siglongjmp:
+    cmpl    $0, 72(%rdi)
+    je      1f
+    movl    76(%rdi), %eax
+    movl    %eax, g_sig_blocked(%rip)
+1:  movl    %esi, %eax
+    testl   %eax, %eax
+    jnz     2f
+    movl    $1, %eax
+2:  movq    0(%rdi), %rbx
+    movq    8(%rdi), %rbp
+    movq    16(%rdi), %r12
+    movq    24(%rdi), %r13
+    movq    32(%rdi), %r14
+    movq    40(%rdi), %r15
+    ldmxcsr 64(%rdi)
+    fldcw   68(%rdi)
+    movq    48(%rdi), %rsp
+    jmpq    *56(%rdi)

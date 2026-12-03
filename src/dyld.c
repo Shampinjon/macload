@@ -43,7 +43,10 @@ int dyld_is_hle(const char *name)
     static const char *const hle[] = {
         "/usr/lib/libSystem.B.dylib", "/usr/lib/libSystem.dylib", "/usr/lib/libc.dylib",
         "/usr/lib/libm.dylib", "/usr/lib/libpthread.dylib", "/usr/lib/libdl.dylib",
-        "/usr/lib/libgcc_s.1.dylib", "/usr/lib/libinfo.dylib", "/usr/lib/libutil.dylib", NULL
+        "/usr/lib/libgcc_s.1.dylib", "/usr/lib/libinfo.dylib", "/usr/lib/libutil.dylib",
+        "/usr/lib/libiconv.2.dylib", "/usr/lib/libiconv.dylib", "/usr/lib/libcharset.1.dylib",
+        "/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation",
+        "/System/Library/Frameworks/CoreServices.framework/Versions/A/CoreServices", NULL
     };
     if (!strncmp(name, "/usr/lib/system/", 16)) return 1;
     for (int i = 0; hle[i]; i++) if (!strcmp(name, hle[i])) return 1;

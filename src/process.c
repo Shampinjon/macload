@@ -66,7 +66,7 @@ struct fork_ctx g_fork_ctx;
 
 NOFORK static wchar_t g_self_exe[MAX_PATH * 2];
 
-static struct { int pid; HANDLE h; } g_kids[256];
+static struct { int pid; HANDLE h; int notified; } g_kids[256];
 static int g_nkids;
 static uint8_t g_cloexec[MAXFD];
 
@@ -256,6 +256,9 @@ static wchar_t *make_env(char *const envp[], int win_path)
         }
     }
     wb_put(&b, L"MACLOAD_CHILD=1", 16);
+    wchar_t num[48];
+    if (sig_ignored_mask()) { swprintf(num, 48, L"MACLOAD_SIGIGN=%lx", (unsigned long)sig_ignored_mask()); wb_put(&b, num, wcslen(num) + 1); }
+    if (sig_blocked_mask()) { swprintf(num, 48, L"MACLOAD_SIGMASK=%lx", (unsigned long)sig_blocked_mask()); wb_put(&b, num, wcslen(num) + 1); }
     wb_c(&b, 0);
     return b.p;
 }
@@ -349,8 +352,29 @@ static void add_kid(int pid, HANDLE h)
     if (g_nkids < (int)(sizeof g_kids / sizeof g_kids[0])) {
         g_kids[g_nkids].pid = pid;
         g_kids[g_nkids].h = h;
+        g_kids[g_nkids].notified = 0;
         g_nkids++;
     } else CloseHandle(h);
+}
+
+/* Для SIGCHLD: сколько потомков завершилось с прошлого вызова */
+int proc_poll_exited(void)
+{
+    int n = 0;
+    for (int i = 0; i < g_nkids; i++)
+        if (!g_kids[i].notified && WaitForSingleObject(g_kids[i].h, 0) == WAIT_OBJECT_0) {
+            g_kids[i].notified = 1;
+            n++;
+        }
+    return n;
+}
+
+int proc_child_handles(void **hs, int max)
+{
+    int n = 0;
+    for (int i = 0; i < g_nkids && n < max; i++)
+        if (!g_kids[i].notified) hs[n++] = g_kids[i].h;
+    return n;
 }
 
 /* Код выхода процесса Windows -> статус wait() macOS */
@@ -395,6 +419,7 @@ static int do_exec(const char *path, char *const argv[], char *const envp[], fdt
         SetInformationJobObject(job, JobObjectExtendedLimitInformation, &li, sizeof li);
         AssignProcessToJobObject(job, pi.hProcess);
     }
+    sig_forward_to(pi.dwProcessId);         /* сигналы нам — ей */
     ResumeThread(pi.hThread);
     CloseHandle(pi.hThread);
 
@@ -681,6 +706,7 @@ int fork_child_main(int argc, char **argv_unused)
     g_nkids = 0;                     /* чужие дети нам не дети */
     ts_set(g_fork_ctx.ts);
     pthread_after_fork_child();
+    sig_after_fork_child();
     _setmode(0, _O_BINARY); _setmode(1, _O_BINARY); _setmode(2, _O_BINARY);
     NT_TIB *tib = (NT_TIB *)NtCurrentTeb();
     tib->StackBase = (void *)g_stack_hi;
@@ -707,15 +733,17 @@ static int do_wait(int pid, int *status, int options, void *rusage)
     if (pid > 0) {
         for (int i = 0; i < g_nkids; i++) if (g_kids[i].pid == pid) idx = i;
         if (idx < 0) { SET_ERRNO(M_ECHILD); return -1; }
-        DWORD r = WaitForSingleObject(g_kids[idx].h, (options & WNOHANG) ? 0 : INFINITE);
+        DWORD r = sig_wait(1, &g_kids[idx].h, (options & WNOHANG) ? 0 : INFINITE);
+        if (r == (DWORD)-1) { SET_ERRNO(M_EINTR); return -1; }
         if (r == WAIT_TIMEOUT) return 0;
     } else {
         /* -1, 0, -pgid: группы процессов не различаем — любой потомок */
         if (!g_nkids) { SET_ERRNO(M_ECHILD); return -1; }
         HANDLE hs[MAXIMUM_WAIT_OBJECTS];
-        int n = g_nkids < MAXIMUM_WAIT_OBJECTS ? g_nkids : MAXIMUM_WAIT_OBJECTS;
+        int n = g_nkids < MAXIMUM_WAIT_OBJECTS - 1 ? g_nkids : MAXIMUM_WAIT_OBJECTS - 1;
         for (int i = 0; i < n; i++) hs[i] = g_kids[i].h;
-        DWORD r = WaitForMultipleObjects(n, hs, FALSE, (options & WNOHANG) ? 0 : INFINITE);
+        DWORD r = sig_wait(n, hs, (options & WNOHANG) ? 0 : INFINITE);
+        if (r == (DWORD)-1) { SET_ERRNO(M_EINTR); return -1; }
         if (r == WAIT_TIMEOUT) return 0;
         if (r >= WAIT_OBJECT_0 + (DWORD)n) { SET_ERRNO(M_EINVAL); return -1; }
         idx = (int)(r - WAIT_OBJECT_0);
@@ -737,25 +765,16 @@ SYSV static int m_wait4(int pid, int *st, int opt, void *ru) { return do_wait(pi
 /* kill, идентификаторы                                                */
 /* ------------------------------------------------------------------ */
 
-static int sig_ignored_by_default(int sig)
-{
-    return sig == 16 /* URG */ || sig == 18 /* TSTP */ || sig == 17 /* STOP */ ||
-           sig == 19 /* CONT */ || sig == 20 /* CHLD */ || sig == 21 || sig == 22 ||
-           sig == 23 /* IO */ || sig == 28 /* WINCH */ || sig == 29 /* INFO */;
-}
-
 static int kill_one(int pid, int sig)
 {
-    if (pid == (int)GetCurrentProcessId()) {
-        if (sig == 0 || sig_ignored_by_default(sig)) return 0;
-        exit_signal(sig);
-    }
+    if (pid == (int)GetCurrentProcessId()) return sig_raise_self(sig);
+    if (sig != 0 && sig_send(pid, sig) == 0) return 0;     /* процесс macload: сам решит */
     HANDLE h = OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, (DWORD)pid);
     if (!h) { SET_ERRNO(GetLastError() == ERROR_ACCESS_DENIED ? M_EPERM : M_ESRCH); return -1; }
     DWORD code;
     if (GetExitCodeProcess(h, &code) && code != STILL_ACTIVE) { CloseHandle(h); SET_ERRNO(M_ESRCH); return -1; }
     int r = 0;
-    if (sig != 0 && !sig_ignored_by_default(sig))
+    if (sig != 0 && !sig_default_ignored(sig))
         if (!TerminateProcess(h, SIG_EXIT_MARK | (unsigned)sig)) { SET_ERRNO(M_EPERM); r = -1; }
     CloseHandle(h);
     return r;
@@ -858,6 +877,7 @@ SYSV static int m_fcntl(int fd, int cmd, long arg)
 
 void proc_init(void)
 {
+    sig_init();
     /* Признак «нас запустил macload» — и убрать его из окружения программы */
     wchar_t v[8];
     if (GetEnvironmentVariableW(L"MACLOAD_CHILD", v, 8)) {

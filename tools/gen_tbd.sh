@@ -8,7 +8,7 @@ src="$1"
 syms=$(grep -ohE 'F\(_[A-Za-z0-9_$]+,' $src | sed 's/^F(//; s/,$//' | sort -u | sed "s/.*/'&'/" | paste -sd, - | sed 's/,/, /g')
 # Варианты Apple с суффиксами: загрузчик сводит их к базовой функции,
 # но линковщику нужно знать сами имена (их используют заголовки SDK).
-aliases="'_fopen\$DARWIN_EXTSN', '_fdopen\$DARWIN_EXTSN', '_realpath\$DARWIN_EXTSN'"
+aliases="'_fopen\$DARWIN_EXTSN', '_fdopen\$DARWIN_EXTSN', '_realpath\$DARWIN_EXTSN', '_select\$1050', '_pselect\$1050'"
 
 cat <<TBD
 --- !tapi-tbd

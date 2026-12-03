@@ -35,4 +35,9 @@ long   labs(long);
 long long llabs(long long);
 void   qsort(void *, size_t, size_t, int (*)(const void *, const void *));
 void  *bsearch(const void *, const void *, size_t, size_t, int (*)(const void *, const void *));
+
+int mkstemp(char *);
+char *mkdtemp(char *);
+int ___mb_cur_max(void);
+#define MB_CUR_MAX ((size_t)___mb_cur_max())
 #endif

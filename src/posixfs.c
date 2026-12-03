@@ -550,6 +550,12 @@ void posixfs_init(void)
     libsys_setenv_default("LOGNAME", g_user);
 }
 
+/* Перебор пользователей: только текущий */
+static int g_pwent_pos;
+SYSV static mac_passwd *m_getpwent(void) { return g_pwent_pos++ == 0 ? m_getpwuid(501) : NULL; }
+SYSV static void m_setpwent(void) { g_pwent_pos = 0; }
+SYSV static void m_endpwent(void) { g_pwent_pos = 0; }
+
 #define F(sym, fn) { #sym, (void *)(fn) }
 const struct shim_entry posixfs_shims[] = {
     F(_opendir$INODE64, m_opendir), F(_opendir, m_opendir),
@@ -561,6 +567,7 @@ const struct shim_entry posixfs_shims[] = {
     F(_realpath, m_realpath), F(_umask, m_umask), F(_chmod, m_chmod), F(_readlink, m_readlink),
     F(_getuid, m_getuid), F(_geteuid, m_getuid), F(_getgid, m_getgid), F(_getegid, m_getgid),
     F(_getpwuid, m_getpwuid), F(_getpwnam, m_getpwnam), F(_getlogin, m_getlogin),
+    F(_getpwent, m_getpwent), F(_setpwent, m_setpwent), F(_endpwent, m_endpwent),
     { NULL, NULL }
 };
 

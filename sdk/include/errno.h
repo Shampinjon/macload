@@ -19,4 +19,9 @@ extern int *__error(void);
 #define EAGAIN  35
 #define ENOTEMPTY 66
 #define ETIMEDOUT 60
+#define EINTR 4
+#define ENOTTY 25
+#define EPIPE 32
+#define EILSEQ 92
+#define E2BIG 7
 #endif

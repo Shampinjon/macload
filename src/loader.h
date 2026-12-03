@@ -54,6 +54,7 @@ typedef struct tstate {
 } tstate;
 tstate *ts_get(void);
 int     sysv_call2(void *fn, const void *a, const void *b);   /* thunks.S */
+intptr_t sysv_call3(void *fn, const void *a, const void *b, const void *c);
 void    ts_set(tstate *t);
 void    ts_release(void);
 
@@ -179,6 +180,33 @@ void  fd_set_cloexec(int fd, int on);
 void  fd_noinherit(int fd);
 int   exec_wait_exit_code(unsigned long code);
 extern uintptr_t g_stack_lo, g_stack_hi;   /* стек программы (в арене) */
+int   proc_poll_exited(void);                 /* сколько потомков завершилось с прошлого раза */
+int   proc_child_handles(void **hs, int max);
+
+/* signals.c */
+extern const struct shim_entry signal_shims[];
+void  sig_init(void);
+void  sig_after_fork_child(void);
+void  sig_bind_thread(void);
+int   sig_check(void);           /* 0 — ничего, 1 — обработчик с SA_RESTART, 2 — EINTR */
+int   sig_deliverable(void);
+unsigned long sig_wait(int n, void *const *hs, unsigned long ms);   /* (DWORD)-1 — EINTR */
+void  sig_io_begin(void);
+void  sig_io_end(void);
+int   sig_send(int pid, int sig);
+int   sig_raise_self(int sig);
+int   sig_default_ignored(int sig);
+void  sig_forward_to(unsigned long pid);
+void  sig_raise_async(int sig);
+uint32_t sig_ignored_mask(void);
+uint32_t sig_blocked_mask(void);
+void *sig_event(void);
+
+/* tty.c, unix.c, wchar.c, regex.c, iconv.c */
+extern const struct shim_entry tty_shims[], unix_shims[], wchar_shims[], regex_shims[], iconv_shims[];
+void  tty_init(void);
+void  tty_restore(void);
+int   tty_read(int fd, void *buf, unsigned n);
 void  macload_exit_process(int code) __attribute__((noreturn));
 
 #endif
