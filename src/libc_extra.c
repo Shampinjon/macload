@@ -594,6 +594,35 @@ static mac_timespec ft_to_ts(FILETIME ft)
     return ts;
 }
 
+/* Бита «исполняемый» в Windows нет: считаем исполняемыми программы Mach-O,
+ * скрипты с #! и программы Windows (по первым байтам или расширению). */
+static int looks_executable(HANDLE h)
+{
+    HANDLE r = ReOpenFile(h, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, 0);
+    if (r == INVALID_HANDLE_VALUE) return 0;
+    uint8_t b[4] = { 0 };
+    DWORD got = 0;
+    ReadFile(r, b, 4, &got, NULL);
+    CloseHandle(r);
+    if (got >= 2 && ((b[0] == '#' && b[1] == '!') || (b[0] == 'M' && b[1] == 'Z'))) return 1;
+    if (got < 4) return 0;
+    uint32_t m = b[0] | b[1] << 8 | b[2] << 16 | (uint32_t)b[3] << 24;
+    return m == 0xfeedfacf || m == 0xfeedface || m == 0xbebafeca || m == 0xbfbafeca;
+}
+
+int path_looks_executable(const wchar_t *w)
+{
+    DWORD a = GetFileAttributesW(w);
+    if (a == INVALID_FILE_ATTRIBUTES) return 0;
+    if (a & FILE_ATTRIBUTE_DIRECTORY) return 1;
+    HANDLE h = CreateFileW(w, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           NULL, OPEN_EXISTING, 0, NULL);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    int r = looks_executable(h);
+    CloseHandle(h);
+    return r;
+}
+
 static int fill_from_handle(HANDLE h, mac_stat *st)
 {
     memset(st, 0, sizeof *st);
@@ -608,6 +637,7 @@ static int fill_from_handle(HANDLE h, mac_stat *st)
     int dir = (fi.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
     int ro = (fi.dwFileAttributes & FILE_ATTRIBUTE_READONLY) != 0;
     st->st_mode = dir ? (MS_IFDIR | 0755) : (MS_IFREG | (ro ? 0444 : 0644));
+    if (!dir && looks_executable(h)) st->st_mode |= 0111;
     st->st_nlink = (uint16_t)fi.nNumberOfLinks;
     st->st_dev = (int32_t)fi.dwVolumeSerialNumber;
     st->st_ino = (uint64_t)fi.nFileIndexHigh << 32 | fi.nFileIndexLow;

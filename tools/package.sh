@@ -8,7 +8,7 @@ V=${1:-$(cat VERSION)}; R=dist/macload-$V
 make -s
 rm -rf "$R" "dist/macload-$V.zip"; mkdir -p "$R/examples" "$R/sdk"
 cp build/macload.exe "$R/" && x86_64-w64-mingw32-strip "$R/macload.exe"
-for t in hello formats args files callbacks misc threads tls libc2 dirs paths crash missing; do
+for t in hello formats args files callbacks misc threads tls libc2 dirs paths process unixapi crash missing; do
     cp "build/tests/$t.macho" "$R/examples/$t"; cp "tests/$t.c" "$R/examples/$t.c"
 done
 # пример с библиотеками: программа + lib/ рядом (rpath @executable_path/lib)

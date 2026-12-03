@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "loader.h"
+#include "net.h"
 
 typedef int  (SYSV *mac_main_t)(int, char **, char **, char **);
 
@@ -165,7 +166,8 @@ static void usage(void)
             "  macload --dump программа     устройство файла, нереализованные функции\n"
             "  macload --version            версия\n"
             "  macload --check-update       проверить, есть ли новая версия\n"
-            "  macload --update [-y]        скачать и установить новую версию\n",
+            "  macload --update [-y]        скачать и установить новую версию\n"
+            "  macload --brew пакет         установить сборку Homebrew для Intel Mac в песочницу\n",
             macload_version());
     exit(2);
 }
@@ -197,6 +199,7 @@ int main(void)
     update_cleanup();
     if (argc >= 2 && !strcmp(argv[1], "--version")) { printf("macload %s\n", macload_version()); return 0; }
     if (argc >= 2 && !strcmp(argv[1], "--check-update")) return update_check();
+    if (argc >= 3 && !strcmp(argv[1], "--brew")) return brew_install(argv[2]);
     if (argc >= 2 && !strcmp(argv[1], "--update"))
         return update_install(argc >= 3 && !strcmp(argv[2], "-y"));
 

@@ -20,6 +20,7 @@
 #include <string.h>
 #include <time.h>
 #include "loader.h"
+#include "net.h"
 
 #ifndef MACLOAD_VERSION
 #define MACLOAD_VERSION "0.0.0-dev"
@@ -35,15 +36,7 @@ const char *macload_version(void) { return MACLOAD_VERSION; }
 /* Мини-JSON: ровно столько, сколько нужно для ответа API              */
 /* ------------------------------------------------------------------ */
 
-typedef enum { J_NULL, J_BOOL, J_NUM, J_STR, J_ARR, J_OBJ } jtype;
-typedef struct jval {
-    jtype t;
-    char *s;                 /* строка (UTF-8) или текст числа */
-    int b;
-    int n;                   /* число элементов массива/объекта */
-    char **keys;
-    struct jval **items;
-} jval;
+/* jval, json_parse, json_get, json_str — в net.h (их использует и brew.c) */
 
 static void j_ws(const char **p) { while (**p == ' ' || **p == '\t' || **p == '\n' || **p == '\r') (*p)++; }
 
@@ -189,6 +182,12 @@ static const char *j_str(const jval *o, const char *key)
     return v && v->t == J_STR ? v->s : NULL;
 }
 
+jval *json_parse(const char *text) { const char *p = text; return j_value(&p, 0); }
+
+jval *json_get(const jval *o, const char *key) { return j_get(o, key); }
+const char *json_str(const jval *o, const char *key) { return j_str(o, key); }
+
+
 /* ------------------------------------------------------------------ */
 /* Версии: «pr0.0.3», «0.0.3-prealpha» -> {0,0,3}                      */
 /* ------------------------------------------------------------------ */
@@ -227,8 +226,11 @@ static long long header_num(HINTERNET req, const wchar_t *name)
     return _wtoi64(buf);
 }
 
-/* Возвращает HTTP-код ответа (тело — в *out, даже при ошибке) или -1 при сбое сети */
-static long http_get(const wchar_t *url, char **out, size_t *out_len)
+/* HTTP GET. headers — дополнительные заголовки (через \r\n) или NULL; follow = 0 —
+ * не идти по перенаправлению, а вернуть его адрес в location. Возвращает HTTP-код
+ * (тело — в *out, даже при ошибке) или -1 при сбое сети. */
+long http_request(const wchar_t *url, const wchar_t *headers, int follow,
+                  char **out, size_t *out_len, wchar_t *location, int loc_len)
 {
     *out = NULL;
     *out_len = 0;
@@ -239,28 +241,37 @@ static long http_get(const wchar_t *url, char **out, size_t *out_len)
     uc.lpszHostName = host;   uc.dwHostNameLength = 256;
     uc.lpszUrlPath = path;    uc.dwUrlPathLength = 2048;
     uc.lpszExtraInfo = extra; uc.dwExtraInfoLength = 2048;
-    if (!WinHttpCrackUrl(url, 0, 0, &uc)) { fprintf(stderr, "macload: неверный адрес обновлений\n"); return -1; }
+    if (!WinHttpCrackUrl(url, 0, 0, &uc)) { fprintf(stderr, "macload: неверный адрес %ls\n", url); return -1; }
     wcscat(path, extra);
 
     long rc = -1;
     HINTERNET ses = NULL, con = NULL, req = NULL;
     wchar_t agent[64];
-    swprintf(agent, 64, L"macload-updater/%hs", MACLOAD_VERSION);
+    swprintf(agent, 64, L"macload/%hs", MACLOAD_VERSION);
     /* AUTOMATIC_PROXY (Windows 8.1+) учитывает системный прокси; иначе — по старинке */
     ses = WinHttpOpen(agent, 4 /* WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY */, NULL, NULL, 0);
     if (!ses) ses = WinHttpOpen(agent, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, NULL, NULL, 0);
     if (!ses) goto fail;
-    WinHttpSetTimeouts(ses, 15000, 15000, 30000, 60000);
+    WinHttpSetTimeouts(ses, 15000, 15000, 30000, 120000);
     con = WinHttpConnect(ses, host, uc.nPort, 0);
     if (!con) goto fail;
     req = WinHttpOpenRequest(con, L"GET", path, NULL, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
                              uc.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0);
     if (!req) goto fail;
-    const wchar_t *hdr = L"Accept: application/vnd.github+json, application/octet-stream\r\n";
-    if (!WinHttpSendRequest(req, hdr, (DWORD)-1, NULL, 0, 0, 0) || !WinHttpReceiveResponse(req, NULL)) goto fail;
+    if (!follow) {
+        DWORD opt = WINHTTP_DISABLE_REDIRECTS;
+        WinHttpSetOption(req, WINHTTP_OPTION_DISABLE_FEATURE, &opt, sizeof opt);
+    }
+    if (!WinHttpSendRequest(req, headers ? headers : WINHTTP_NO_ADDITIONAL_HEADERS, headers ? (DWORD)-1 : 0,
+                            NULL, 0, 0, 0) || !WinHttpReceiveResponse(req, NULL)) goto fail;
 
     DWORD status = 0, sz = sizeof status;
     WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, NULL, &status, &sz, NULL);
+    if (location && loc_len > 0) {
+        DWORD lsz = (DWORD)(loc_len * sizeof(wchar_t));
+        location[0] = 0;
+        if (!WinHttpQueryHeaders(req, WINHTTP_QUERY_LOCATION, NULL, location, &lsz, NULL)) location[0] = 0;
+    }
     g_rl_remaining = header_num(req, L"X-RateLimit-Remaining");
     g_rl_reset = header_num(req, L"X-RateLimit-Reset");
 
@@ -289,11 +300,17 @@ done:
     return rc;
 }
 
+static long http_get(const wchar_t *url, char **out, size_t *out_len)
+{
+    return http_request(url, L"Accept: application/vnd.github+json, application/octet-stream\r\n", 1,
+                        out, out_len, NULL, 0);
+}
+
 /* ------------------------------------------------------------------ */
 /* SHA-256                                                             */
 /* ------------------------------------------------------------------ */
 
-static int sha256_hex(const void *data, size_t len, char hex[65])
+int sha256_hex(const void *data, size_t len, char hex[65])
 {
     BCRYPT_ALG_HANDLE alg = NULL;
     BCRYPT_HASH_HANDLE h = NULL;

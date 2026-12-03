@@ -548,6 +548,10 @@ void posixfs_init(void)
     libsys_setenv_default("TMPDIR", "/tmp/");
     libsys_setenv_default("USER", g_user);
     libsys_setenv_default("LOGNAME", g_user);
+    libsys_setenv_default("SHELL", "/bin/bash");
+    /* Консоль Windows 10+ понимает последовательности xterm (tty.c включает VT) */
+    DWORD cm;
+    if (GetConsoleMode(GetStdHandle(STD_OUTPUT_HANDLE), &cm)) libsys_setenv_default("TERM", "xterm-256color");
 }
 
 /* Перебор пользователей: только текущий */

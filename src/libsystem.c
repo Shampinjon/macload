@@ -581,7 +581,16 @@ SYSV static long long m_write(int fd, const void *b, size_t n)
 SYSV static int  m_close(int fd) { int r = _close(fd); if (r < 0) set_err(); else fd_set_cloexec(fd, 0); return r; }
 SYSV static long long m_lseek(int fd, long long off, int wh) { long long r = _lseeki64(fd, off, wh); if (r < 0) set_err(); return r; }
 SYSV static int  m_unlink(const char *p) { wchar_t *w = path_to_win(p); int r = _wunlink(w); if (r < 0) set_err(); free(w); return r; }
-SYSV static int  m_access(const char *p, int m) { wchar_t *w = path_to_win(p); int r = _waccess(w, m & 6); if (r < 0) set_err(); free(w); return r; }  /* X_OK нет */
+int path_looks_executable(const wchar_t *w);
+SYSV static int  m_access(const char *p, int m)
+{
+    wchar_t *w = path_to_win(p);
+    int r = _waccess(w, m & 6);
+    if (r < 0) set_err();
+    else if ((m & 1) && !path_looks_executable(w)) { mac_errno = 13; r = -1; }   /* X_OK */
+    free(w);
+    return r;
+}
 
 /* ------------------------------------------------------------------ */
 /* Время и математика                                                  */
