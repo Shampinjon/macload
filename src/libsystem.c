@@ -54,6 +54,25 @@ static int mac2win_errno(int e)
 
 static void set_err(void) { mac_errno = win2mac_errno(errno); }
 
+int *libsys_errno_ptr(void) { return &mac_errno; }
+
+/* Ошибки WinAPI -> errno macOS */
+void libsys_set_errno_from_win32(DWORD e)
+{
+    switch (e) {
+    case ERROR_FILE_NOT_FOUND: case ERROR_PATH_NOT_FOUND: case ERROR_INVALID_NAME:
+    case ERROR_BAD_NETPATH:    case ERROR_INVALID_DRIVE:  mac_errno = 2;  break;  /* ENOENT */
+    case ERROR_ACCESS_DENIED:  case ERROR_SHARING_VIOLATION: mac_errno = 13; break; /* EACCES */
+    case ERROR_FILE_EXISTS:    case ERROR_ALREADY_EXISTS: mac_errno = 17; break;  /* EEXIST */
+    case ERROR_INVALID_HANDLE: mac_errno = 9;  break;                             /* EBADF */
+    case ERROR_NOT_ENOUGH_MEMORY: case ERROR_OUTOFMEMORY: mac_errno = 12; break;  /* ENOMEM */
+    case ERROR_DIR_NOT_EMPTY:  mac_errno = 66; break;                             /* ENOTEMPTY */
+    case ERROR_FILENAME_EXCED_RANGE: mac_errno = 63; break;                       /* ENAMETOOLONG */
+    case ERROR_DIRECTORY:      mac_errno = 20; break;                             /* ENOTDIR */
+    default:                   mac_errno = 5;  break;                             /* EIO */
+    }
+}
+
 SYSV static int *m___error(void) { return &mac_errno; }
 
 /* ------------------------------------------------------------------ */
@@ -699,6 +718,8 @@ static void *shim_lookup_exact(const char *name)
         if (!strcmp(shims[i].name, name)) return shims[i].addr;
     for (const struct shim_entry *e = pthread_shims; e->name; e++)
         if (!strcmp(e->name, name)) return e->addr;
+    for (const struct shim_entry *e = extra_shims; e->name; e++)
+        if (!strcmp(e->name, name)) return e->addr;
     return NULL;
 }
 
@@ -726,6 +747,7 @@ void *shim_lookup(const char *name)
 void libsys_init(void)
 {
     env_init();
+    libc_extra_init();
 
     /* macOS не превращает \n в \r\n — переводим стандартные потоки в бинарный режим */
     _setmode(_fileno(stdin), _O_BINARY);

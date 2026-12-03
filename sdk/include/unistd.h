@@ -25,6 +25,9 @@ unsigned sleep(unsigned);
 int     usleep(unsigned);
 void    _exit(int) __attribute__((noreturn));
 long    sysconf(int);
+long    pathconf(const char *, int);
+#define _PC_NAME_MAX 4
+#define _PC_PATH_MAX 5
 #define _SC_PAGESIZE          29
 #define _SC_NPROCESSORS_CONF  57
 #define _SC_NPROCESSORS_ONLN  58

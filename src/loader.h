@@ -62,6 +62,8 @@ const char *macho_symbolize(macho_image *img, uint64_t host_addr, uint64_t *off)
 /* libsystem.c, pthread.c */
 struct shim_entry { const char *name; void *addr; };
 extern const struct shim_entry pthread_shims[];
+extern const struct shim_entry extra_shims[];
+void  libc_extra_init(void);
 void *shim_lookup(const char *name);
 int   tlv_register(const void *tmpl, size_t size, size_t align);
 void  m_tlv_get_addr(void);

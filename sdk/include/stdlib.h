@@ -3,6 +3,10 @@
 #include <stddef.h>
 #define EXIT_SUCCESS 0
 #define EXIT_FAILURE 1
+#define RAND_MAX 0x7fffffff
+int  rand(void);
+void srand(unsigned);
+char *realpath(const char *, char *) __asm("_realpath$DARWIN_EXTSN");
 void  *malloc(size_t);
 void  *calloc(size_t, size_t);
 void  *realloc(void *, size_t);

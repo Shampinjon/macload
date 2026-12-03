@@ -21,7 +21,8 @@ extern FILE *__stdinp, *__stdoutp, *__stderrp;
 #define _IOLBF   1
 #define _IONBF   2
 
-FILE  *fopen(const char *, const char *);
+FILE  *fopen(const char *, const char *) __asm("_fopen$DARWIN_EXTSN");
+FILE  *fdopen(int, const char *) __asm("_fdopen$DARWIN_EXTSN");
 int    fclose(FILE *);
 int    fflush(FILE *);
 int    fputs(const char *, FILE *);

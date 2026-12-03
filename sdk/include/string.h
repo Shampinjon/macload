@@ -29,4 +29,5 @@ void  *memset(void *, int, size_t);
 int    memcmp(const void *, const void *, size_t);
 void  *memchr(const void *, int, size_t);
 void   bzero(void *, size_t);
+void  *memmem(const void *, size_t, const void *, size_t);
 #endif

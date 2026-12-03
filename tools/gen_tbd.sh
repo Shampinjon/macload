@@ -5,7 +5,11 @@
 # проверки, что вызов нереализованной функции ловится заглушкой.
 set -e
 src="$1"
-syms=$(sed -n 's/^[[:space:]]*F(\([A-Za-z0-9_]*\),.*/\1/p' $src | paste -sd, - | sed 's/,/, /g')
+syms=$(grep -ohE 'F\(_[A-Za-z0-9_$]+,' $src | sed 's/^F(//; s/,$//' | sort -u | sed "s/.*/'&'/" | paste -sd, - | sed 's/,/, /g')
+# Варианты Apple с суффиксами: загрузчик сводит их к базовой функции,
+# но линковщику нужно знать сами имена (их используют заголовки SDK).
+aliases="'_fopen\$DARWIN_EXTSN', '_fdopen\$DARWIN_EXTSN', '_realpath\$DARWIN_EXTSN'"
+
 cat <<TBD
 --- !tapi-tbd
 tbd-version: 4
@@ -14,6 +18,6 @@ install-name: '/usr/lib/libSystem.B.dylib'
 current-version: 1311
 exports:
   - targets: [ x86_64-macos ]
-    symbols: [ dyld_stub_binder, $syms${2:+, $2} ]
+    symbols: [ dyld_stub_binder, $syms, $aliases${2:+, $2} ]
 ...
 TBD
