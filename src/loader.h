@@ -19,11 +19,12 @@ typedef struct {
     const struct section_64 *sects;
 } macho_seg;
 
-typedef struct {
+typedef struct macho_image {
     uint8_t *file_alloc;        /* весь файл                     */
     uint8_t *file;              /* выбранный срез (для fat)      */
     size_t   file_size;
     const struct mach_header_64 *hdr;
+    wchar_t *path_w;            /* откуда загружен (полный путь Windows) */
 
     macho_seg segs[MAX_SEGS];
     int       nsegs;
@@ -31,9 +32,18 @@ typedef struct {
     const struct dyld_info_command     *dyld_info;
     const struct linkedit_data_command *chained;
     const struct symtab_command        *symtab;
+    const uint8_t *exports;     /* export trie                   */
+    uint32_t       exports_size;
 
+    /* Зависимости — в порядке load commands: номер библиотеки в привязке = индекс + 1 */
     const char *dylibs[MAX_DYLIBS];
+    uint32_t    dylib_cmd[MAX_DYLIBS];    /* LC_LOAD_DYLIB / LC_LOAD_WEAK_DYLIB / LC_REEXPORT_DYLIB… */
+    struct macho_image *deps[MAX_DYLIBS]; /* загруженные зависимости (NULL — нет)  */
+    int         dep_hle[MAX_DYLIBS];      /* зависимость — наша libSystem          */
     int         ndylibs;
+    const char *install_name;   /* LC_ID_DYLIB                   */
+    const char *rpaths[16];
+    int         nrpaths;
 
     int      has_main;
     uint64_t entryoff, stacksize;
@@ -44,6 +54,9 @@ typedef struct {
     int64_t  slide;             /* насколько сдвинули образ        */
 
     int nmissing;               /* сколько импортов не реализовано */
+    int fixed_up, inited, visiting;
+    struct macho_image *loaded_by;   /* кто потребовал (для цепочки @rpath) */
+    struct macho_image *next;        /* список всех образов           */
 } macho_image;
 
 extern int g_verbose;
@@ -51,6 +64,22 @@ extern int g_force_slide;   /* -s: не вставать на родной ад�
 #define LOG(...) do { if (g_verbose) fprintf(stderr, "[macload] " __VA_ARGS__); } while (0)
 
 int   macho_parse(macho_image *img, const char *path);
+int   macho_parse_w(macho_image *img, const wchar_t *path);
+void *macho_host(macho_image *img, uint64_t vm);
+void *macho_missing_stub(const char *name);
+typedef void (*macho_bind_cb)(macho_image *img, const char *sym, int ord, int weak_import, void *ctx);
+int   macho_walk_binds(macho_image *img, macho_bind_cb cb, void *ctx);
+
+/* dyld.c — граф образов и разрешение символов */
+macho_image *dyld_load_main(const char *path);
+int   dyld_prepare(void);
+void  dyld_run_initializers(int argc, char **argv, char **envp, char **apple);
+void *dyld_resolve(macho_image *img, int ord, const char *sym, int weak_import);
+void *dyld_lookup(macho_image *img, int ord, const char *sym);
+int   dyld_is_hle(const char *install_name);
+const char *dyld_symbolize(uint64_t addr, uint64_t *off, const char **image);
+void  dyld_dump(const char *path);
+extern macho_image *g_main_image;
 int   macho_map(macho_image *img);
 int   macho_fixup(macho_image *img);
 int   macho_protect(macho_image *img);
@@ -65,6 +94,7 @@ extern const struct shim_entry pthread_shims[];
 extern const struct shim_entry extra_shims[];
 void  libc_extra_init(void);
 extern const struct shim_entry posixfs_shims[];
+extern const struct shim_entry dyld_shims[];
 void  posixfs_init(void);
 wchar_t *path_to_win(const char *posix);       /* posixfs.c: пути macOS -> Windows */
 char    *path_from_win(const wchar_t *win);    /*            и обратно           */

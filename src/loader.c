@@ -46,6 +46,8 @@ static int64_t read_sleb(const uint8_t **pp, const uint8_t *end)
 }
 
 /* VM-адрес Mach-O -> адрес в нашем процессе */
+static void *host(macho_image *img, uint64_t vm);
+void *macho_host(macho_image *img, uint64_t vm) { return host(img, vm); }
 static void *host(macho_image *img, uint64_t vm)
 {
     if (vm < img->vm_lo || vm >= img->vm_hi) return NULL;
@@ -121,21 +123,28 @@ static int select_slice(macho_image *img)
     return -1;
 }
 
+/* Путь к программе приходит из командной строки Windows — пробуем его как есть,
+ * а если такого файла нет и путь вида /opt/local/bin/x — через отображение путей macOS. */
 int macho_parse(macho_image *img, const char *path)
 {
-    memset(img, 0, sizeof(*img));
-
-    /* Путь к программе приходит из командной строки Windows — пробуем его как есть,
-     * а если такого файла нет и путь вида /opt/local/bin/x — через отображение путей macOS. */
     wchar_t *wpath = u8_to_w(path);
-    FILE *f = _wfopen(wpath, L"rb");
-    free(wpath);
-    if (!f && path[0] == '/') {
-        wpath = path_to_win(path);
-        f = _wfopen(wpath, L"rb");
+    if (GetFileAttributesW(wpath) == INVALID_FILE_ATTRIBUTES && path[0] == '/') {
         free(wpath);
+        wpath = path_to_win(path);
     }
-    if (!f) { fprintf(stderr, "macload: не открыть %s\n", path); return -1; }
+    int r = macho_parse_w(img, wpath);
+    free(wpath);
+    return r;
+}
+
+int macho_parse_w(macho_image *img, const wchar_t *wpath)
+{
+    memset(img, 0, sizeof(*img));
+    wchar_t full[MAX_PATH * 2];
+    if (!GetFullPathNameW(wpath, MAX_PATH * 2, full, NULL)) wcscpy(full, wpath);
+    img->path_w = _wcsdup(full);
+    FILE *f = _wfopen(full, L"rb");
+    if (!f) { char *u = w_to_u8(full); fprintf(stderr, "macload: не открыть %s\n", u); free(u); return -1; }
     fseek(f, 0, SEEK_END);
     long long sz = _ftelli64(f);
     fseek(f, 0, SEEK_SET);
@@ -160,8 +169,8 @@ int macho_parse(macho_image *img, const char *path)
                 h->cputype, h->cputype == CPU_TYPE_ARM64 ? " — это arm64, нужен эмулятор CPU" : "");
         return -1;
     }
-    if (h->filetype != MH_EXECUTE) {
-        fprintf(stderr, "macload: поддерживаются только исполняемые файлы (filetype=%u)\n", h->filetype);
+    if (h->filetype != MH_EXECUTE && h->filetype != MH_DYLIB && h->filetype != MH_BUNDLE) {
+        fprintf(stderr, "macload: поддерживаются исполняемые файлы и библиотеки (filetype=%u)\n", h->filetype);
         return -1;
     }
     if (sizeof(*h) + h->sizeofcmds > img->file_size) return -1;
@@ -199,10 +208,35 @@ int macho_parse(macho_image *img, const char *path)
             if (s->vmaddr + s->vmsize > img->vm_hi) img->vm_hi = s->vmaddr + s->vmsize;
             break;
         }
-        case LC_LOAD_DYLIB: case LC_LOAD_WEAK_DYLIB: case LC_REEXPORT_DYLIB: {
+        case LC_LOAD_DYLIB: case LC_LOAD_WEAK_DYLIB: case LC_REEXPORT_DYLIB:
+        case LC_LOAD_UPWARD_DYLIB: case LC_LAZY_LOAD_DYLIB: {
+            /* номер библиотеки в привязках — порядковый номер среди всех этих команд */
             const struct dylib_command *dc = (const void *)lc;
-            if (img->ndylibs < MAX_DYLIBS && dc->name_offset < lc->cmdsize)
-                img->dylibs[img->ndylibs++] = (const char *)lc + dc->name_offset;
+            if (img->ndylibs >= MAX_DYLIBS || dc->name_offset >= lc->cmdsize) {
+                fprintf(stderr, "macload: слишком много библиотек или битая команда\n");
+                return -1;
+            }
+            img->dylib_cmd[img->ndylibs] = lc->cmd;
+            img->dylibs[img->ndylibs++] = (const char *)lc + dc->name_offset;
+            break;
+        }
+        case LC_ID_DYLIB: {
+            const struct dylib_command *dc = (const void *)lc;
+            if (dc->name_offset < lc->cmdsize) img->install_name = (const char *)lc + dc->name_offset;
+            break;
+        }
+        case LC_RPATH: {
+            const struct rpath_command *rc = (const void *)lc;
+            if (img->nrpaths < 16 && rc->path_offset < lc->cmdsize)
+                img->rpaths[img->nrpaths++] = (const char *)lc + rc->path_offset;
+            break;
+        }
+        case LC_DYLD_EXPORTS_TRIE: {
+            const struct linkedit_data_command *ld = (const void *)lc;
+            if ((uint64_t)ld->dataoff + ld->datasize <= img->file_size) {
+                img->exports = img->file + ld->dataoff;
+                img->exports_size = ld->datasize;
+            }
             break;
         }
         case LC_MAIN: {
@@ -212,8 +246,15 @@ int macho_parse(macho_image *img, const char *path)
             img->stacksize = ec->stacksize;
             break;
         }
-        case LC_DYLD_INFO: case LC_DYLD_INFO_ONLY:
-            img->dyld_info = (const void *)lc; break;
+        case LC_DYLD_INFO: case LC_DYLD_INFO_ONLY: {
+            img->dyld_info = (const void *)lc;
+            const struct dyld_info_command *di = img->dyld_info;
+            if (di->export_size && (uint64_t)di->export_off + di->export_size <= img->file_size && !img->exports) {
+                img->exports = img->file + di->export_off;
+                img->exports_size = di->export_size;
+            }
+            break;
+        }
         case LC_DYLD_CHAINED_FIXUPS:
             img->chained = (const void *)lc; break;
         case LC_SYMTAB:
@@ -224,7 +265,7 @@ int macho_parse(macho_image *img, const char *path)
         }
         p += lc->cmdsize;
     }
-    if (!img->has_main) { fprintf(stderr, "macload: нет LC_MAIN\n"); return -1; }
+    if (h->filetype == MH_EXECUTE && !img->has_main) { fprintf(stderr, "macload: нет LC_MAIN\n"); return -1; }
     if (img->vm_lo >= img->vm_hi) { fprintf(stderr, "macload: нет сегментов\n"); return -1; }
     return 0;
 }
@@ -289,7 +330,7 @@ static int g_nmissing;
 
 /* Генерируем на лету:  movabs rcx, name ; movabs rax, missing_called ; jmp rax
  * Код вызывается в SysV-конвенции, но аргумент кладём в rcx — как ждёт Win64. */
-static void *make_missing_stub(const char *name)
+void *macho_missing_stub(const char *name)
 {
     for (int i = 0; i < g_nmissing; i++)
         if (!strcmp(g_missing[i].name, name)) return g_missing[i].addr;
@@ -311,15 +352,6 @@ static void *make_missing_stub(const char *name)
     return s;
 }
 
-static void *resolve(macho_image *img, const char *name)
-{
-    void *a = shim_lookup(name);
-    if (a) return a;
-    if (!strcmp(name, "dyld_stub_binder")) return NULL; /* не нужен: всё привязываем сразу */
-    img->nmissing++;
-    LOG("  не реализовано: %s\n", name);
-    return make_missing_stub(name);
-}
 
 /* ------------------------------------------------------------------ */
 /* Обход фиксапов. Один обходчик — два применения: загрузка и дамп.    */
@@ -329,7 +361,7 @@ enum { BIND_NORMAL, BIND_LAZY, BIND_WEAK };
 
 typedef struct {
     void (*rebase)(macho_image *, uint64_t slot, uint64_t target, uint8_t high8, void *ctx);
-    void (*bind)(macho_image *, uint64_t slot, const char *sym, int64_t addend, int ord, int kind, void *ctx);
+    void (*bind)(macho_image *, uint64_t slot, const char *sym, int64_t addend, int ord, int kind, int weak_import, void *ctx);
     void *ctx;
 } fixup_ops;
 
@@ -393,12 +425,12 @@ static int walk_bind(macho_image *img, uint32_t foff, uint32_t fsize, int kind, 
     if (!fsize) return 0;
     if ((uint64_t)foff + fsize > img->file_size) return -1;
     const uint8_t *p = img->file + foff, *end = p + fsize;
-    int seg = 0, ord = 0; uint64_t off = 0, vm; int64_t addend = 0;
+    int seg = 0, ord = 0, weak_imp = 0; uint64_t off = 0, vm; int64_t addend = 0;
     const char *sym = NULL;
 
 #define DO_BIND() do { \
         if (!sym || seg_slot(img, seg, off, &vm) < 0) { fprintf(stderr, "macload: bind вне сегмента\n"); return -1; } \
-        ops->bind(img, vm, sym, addend, ord, kind, ops->ctx); \
+        ops->bind(img, vm, sym, addend, ord, kind, weak_imp, ops->ctx); \
     } while (0)
 
     while (p < end) {
@@ -411,6 +443,7 @@ static int walk_bind(macho_image *img, uint32_t foff, uint32_t fsize, int kind, 
         case BIND_OPCODE_SET_DYLIB_ORDINAL_ULEB: ord = (int)read_uleb(&p, end); break;
         case BIND_OPCODE_SET_DYLIB_SPECIAL_IMM:  ord = imm ? (int8_t)(0xF0 | imm) : 0; break;
         case BIND_OPCODE_SET_SYMBOL_TRAILING_FLAGS_IMM: {
+            weak_imp = (imm & BIND_SYMBOL_FLAGS_WEAK_IMPORT) != 0;
             sym = (const char *)p;
             const uint8_t *z = memchr(p, 0, end - p);
             if (!z) return -1;
@@ -451,23 +484,28 @@ static int walk_chained(macho_image *img, const fixup_ops *ops)
     const char *symbols = (const char *)data + h->symbols_offset;
     const char **names = calloc(h->imports_count + 1, sizeof(char *));
     int64_t *addends = calloc(h->imports_count + 1, sizeof(int64_t));
+    int *ords = calloc(h->imports_count + 1, sizeof(int)), *weaks = calloc(h->imports_count + 1, sizeof(int));
     for (uint32_t i = 0; i < h->imports_count; i++) {
         const uint8_t *ip = data + h->imports_offset;
         uint32_t name_off; int64_t add = 0;
         switch (h->imports_format) {
+        /* lib_ordinal: 8 (или 16) бит со знаком — 0xFE это -2 (плоский поиск) и т.п. */
         case DYLD_CHAINED_IMPORT: {
             uint32_t v = ((const uint32_t *)ip)[i];
             name_off = v >> 9;
+            ords[i] = (int8_t)(v & 0xFF); weaks[i] = (v >> 8) & 1;
             break;
         }
         case DYLD_CHAINED_IMPORT_ADDEND: {
             uint32_t v = ((const uint32_t *)ip)[i * 2];
             name_off = v >> 9; add = ((const int32_t *)ip)[i * 2 + 1];
+            ords[i] = (int8_t)(v & 0xFF); weaks[i] = (v >> 8) & 1;
             break;
         }
         case DYLD_CHAINED_IMPORT_ADDEND64: {
             uint64_t v = ((const uint64_t *)ip)[i * 2];
             name_off = (uint32_t)(v >> 32); add = ((const int64_t *)ip)[i * 2 + 1];
+            ords[i] = (int16_t)(v & 0xFFFF); weaks[i] = (v >> 16) & 1;
             break;
         }
         default:
@@ -502,7 +540,7 @@ static int walk_chained(macho_image *img, const fixup_ops *ops)
                     uint32_t ord = raw & 0xFFFFFF;
                     int64_t add = (raw >> 24) & 0xFF;
                     if (ord >= h->imports_count) return -1;
-                    ops->bind(img, vm, names[ord], add + addends[ord], 0, BIND_NORMAL, ops->ctx);
+                    ops->bind(img, vm, names[ord], add + addends[ord], ords[ord], BIND_NORMAL, weaks[ord], ops->ctx);
                 } else {                               /* rebase */
                     uint64_t target = raw & 0xFFFFFFFFFull;   /* 36 бит */
                     uint8_t high8 = (raw >> 36) & 0xFF;
@@ -514,7 +552,7 @@ static int walk_chained(macho_image *img, const fixup_ops *ops)
             }
         }
     }
-    free(names); free(addends);
+    free(names); free(addends); free(ords); free(weaks);
     return 0;
 }
 
@@ -541,13 +579,36 @@ static void apply_rebase(macho_image *img, uint64_t slot, uint64_t target, uint8
     *(uint64_t *)host(img, slot) = (target + img->slide) | ((uint64_t)high8 << 56);
 }
 
-static void apply_bind(macho_image *img, uint64_t slot, const char *sym, int64_t addend, int ord, int kind, void *ctx)
+static void apply_bind(macho_image *img, uint64_t slot, const char *sym, int64_t addend, int ord, int kind,
+                       int weak_import, void *ctx)
 {
-    (void)ord; (void)ctx;
-    if (kind == BIND_WEAK) return;  /* слабые определения в исполняемом файле: оставляем свои */
-    void *a = resolve(img, sym);
-    *(uint64_t *)host(img, slot) = (uint64_t)(uintptr_t)a + addend;
-    LOG("  bind %-28s -> %p%s\n", sym, a, kind == BIND_LAZY ? " (lazy)" : "");
+    (void)ctx;
+    if (kind == BIND_WEAK) return;  /* слабые определения (C++): оставляем свои */
+    void *a = dyld_resolve(img, ord, sym, weak_import);
+    /* отсутствующий слабый импорт — это NULL, и addend к нему не прибавляют */
+    *(uint64_t *)host(img, slot) = a ? (uint64_t)(uintptr_t)a + addend : 0;
+    LOG("  bind %-28s -> %p%s%s\n", sym, a, kind == BIND_LAZY ? " (lazy)" : "", weak_import ? " (weak)" : "");
+}
+
+/* Обход только привязок — для проверки зависимостей в --dump */
+typedef struct { macho_bind_cb cb; void *ctx; } walk_ctx;
+static void walk_rebase_nop(macho_image *img, uint64_t slot, uint64_t target, uint8_t high8, void *ctx)
+{
+    (void)img; (void)slot; (void)target; (void)high8; (void)ctx;
+}
+static void walk_bind_cb(macho_image *img, uint64_t slot, const char *sym, int64_t addend, int ord, int kind,
+                         int weak_import, void *ctx)
+{
+    (void)slot; (void)addend;
+    walk_ctx *w = ctx;
+    if (kind != BIND_WEAK) w->cb(img, sym, ord, weak_import, w->ctx);
+}
+static int walk_fixups(macho_image *img, const fixup_ops *ops);
+int macho_walk_binds(macho_image *img, macho_bind_cb cb, void *ctx)
+{
+    walk_ctx w = { cb, ctx };
+    fixup_ops ops = { walk_rebase_nop, walk_bind_cb, &w };
+    return walk_fixups(img, &ops);
 }
 
 int macho_fixup(macho_image *img)
@@ -693,20 +754,35 @@ static void dump_rebase(macho_image *img, uint64_t slot, uint64_t target, uint8_
         printf("  rebase  0x%llx -> 0x%llx\n", (unsigned long long)slot, (unsigned long long)target);
 }
 
-static void dump_bind(macho_image *img, uint64_t slot, const char *sym, int64_t addend, int ord, int kind, void *ctx)
+static const char *ord_name(macho_image *img, int ord)
 {
-    (void)img; (void)ord; (void)ctx;
-    printf("  %-6s  0x%llx -> %-28s%s%s\n",
+    if (ord > 0 && ord <= img->ndylibs) {
+        const char *s = strrchr(img->dylibs[ord - 1], '/');
+        return s ? s + 1 : img->dylibs[ord - 1];
+    }
+    return ord == 0 ? "(сам)" : ord == -1 ? "(программа)" : "(любая)";
+}
+
+static void dump_bind(macho_image *img, uint64_t slot, const char *sym, int64_t addend, int ord, int kind,
+                      int weak_import, void *ctx)
+{
+    (void)ctx;
+    const char *mark = "";
+    if (kind != BIND_WEAK && strcmp(sym, "dyld_stub_binder") && !dyld_lookup(img, ord, sym))
+        mark = weak_import ? "   [слабый, нет — будет NULL]" : "   [НЕ РЕАЛИЗОВАНО]";
+    printf("  %-6s  0x%llx -> %-28s %-24s%s%s\n",
            kind == BIND_LAZY ? "lazy" : kind == BIND_WEAK ? "weak" : "bind",
-           (unsigned long long)slot, sym, addend ? " +addend" : "",
-           shim_lookup(sym) || !strcmp(sym, "dyld_stub_binder") ? "" : "   [НЕ РЕАЛИЗОВАНО]");
+           (unsigned long long)slot, sym, ord_name(img, ord), addend ? " +addend" : "", mark);
 }
 
 void macho_dump(macho_image *img)
 {
     const struct mach_header_64 *h = img->hdr;
-    printf("Mach-O x86_64, filetype=%u, ncmds=%u, flags=0x%x%s\n",
-           h->filetype, h->ncmds, h->flags, (h->flags & MH_PIE) ? " (PIE)" : "");
+    printf("Mach-O x86_64, %s, ncmds=%u, flags=0x%x%s\n",
+           h->filetype == MH_EXECUTE ? "программа" : h->filetype == MH_DYLIB ? "библиотека" : "модуль",
+           h->ncmds, h->flags, (h->flags & MH_PIE) ? " (PIE)" : "");
+    if (img->install_name) printf("Имя библиотеки: %s\n", img->install_name);
+    for (int i = 0; i < img->nrpaths; i++) printf("rpath: %s\n", img->rpaths[i]);
 
     printf("\nLoad commands:\n");
     const uint8_t *p = (const uint8_t *)(h + 1);
@@ -729,13 +805,22 @@ void macho_dump(macho_image *img)
     }
 
     printf("\nБиблиотеки:\n");
-    for (int i = 0; i < img->ndylibs; i++) printf("  %d  %s\n", i + 1, img->dylibs[i]);
-    printf("\nТочка входа: fileoff 0x%llx\n", (unsigned long long)img->entryoff);
+    for (int i = 0; i < img->ndylibs; i++) {
+        const char *where;
+        char buf[1200];
+        if (img->dep_hle[i]) where = "наша libSystem";
+        else if (img->deps[i]) { char *u = w_to_u8(img->deps[i]->path_w); snprintf(buf, sizeof buf, "%s", u); free(u); where = buf; }
+        else where = img->dylib_cmd[i] == LC_LOAD_WEAK_DYLIB ? "не найдена (слабая — допустимо)" : "НЕ НАЙДЕНА";
+        printf("  %d  %s%s\n      -> %s\n", i + 1, img->dylibs[i],
+               img->dylib_cmd[i] == LC_LOAD_WEAK_DYLIB ? " (weak)" : img->dylib_cmd[i] == LC_REEXPORT_DYLIB ? " (reexport)" : "",
+               where);
+    }
+    if (img->has_main) printf("\nТочка входа: fileoff 0x%llx\n", (unsigned long long)img->entryoff);
 
     printf("\nФиксапы (%s):\n", img->chained ? "chained" : "dyld info");
     int nreb = 0;
     fixup_ops ops = { dump_rebase, dump_bind, &nreb };
-    if (macho_map(img) == 0) {
+    if (img->base || macho_map(img) == 0) {
         walk_fixups(img, &ops);
         if (nreb > 16) printf("  ... и ещё %d rebase\n", nreb - 16);
         printf("  всего rebase: %d\n", nreb);

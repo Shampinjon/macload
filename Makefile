@@ -11,7 +11,7 @@ MACFLAGS  = -target x86_64-apple-macos11 -O1 -g0 -ffreestanding -nostdlibinc -is
 MACLDFLAGS = -arch x86_64 -platform_version macos 11.0 11.0 -L build -lSystem
 
 B = build
-SRC = src/main.c src/loader.c src/libsystem.c src/pthread.c src/libc_extra.c src/posixfs.c src/update.c src/mac_printf.c src/thunks.S
+SRC = src/main.c src/loader.c src/libsystem.c src/pthread.c src/libc_extra.c src/posixfs.c src/dyld.c src/update.c src/mac_printf.c src/thunks.S
 TESTS = $(basename $(notdir $(wildcard tests/*.c)))
 
 all: $(B)/macload.exe tests
@@ -19,11 +19,33 @@ all: $(B)/macload.exe tests
 $(B)/macload.exe: $(SRC) src/*.h VERSION | $(B)
 	$(WINCC) $(WINFLAGS) -DMACLOAD_VERSION='"$(VERSION)"' -o $@ $(SRC) $(WINLIBS)
 
-$(B)/libSystem.tbd: src/libsystem.c src/pthread.c src/libc_extra.c src/posixfs.c tools/gen_tbd.sh | $(B)
-	tools/gen_tbd.sh "src/libsystem.c src/pthread.c src/libc_extra.c src/posixfs.c" _fork > $@
+$(B)/libSystem.tbd: src/libsystem.c src/pthread.c src/libc_extra.c src/posixfs.c src/dyld.c tools/gen_tbd.sh | $(B)
+	tools/gen_tbd.sh "src/libsystem.c src/pthread.c src/libc_extra.c src/posixfs.c src/dyld.c" _fork > $@
 
 # Каждый тест — в двух форматах фиксапов: классический LC_DYLD_INFO и chained fixups
-tests: $(foreach t,$(TESTS),$(B)/tests/$(t).macho $(B)/tests/$(t).chained.macho)
+tests: $(foreach t,$(TESTS),$(B)/tests/$(t).macho $(B)/tests/$(t).chained.macho) dylib-tests
+
+# --- Тест библиотек: программа в build/tests, библиотеки в build/tests/lib (rpath @executable_path/lib)
+L = $(B)/tests/lib
+DYLD_LD = $(MACLD) -arch x86_64 -platform_version macos 11.0 11.0 -L $(B) -lSystem
+dylib-tests: $(B)/tests/dyltest.macho $(B)/tests/dyltest.chained.macho $(L)/plugin.dylib
+
+$(L)/%.o: tests/dylib/%.c $(wildcard sdk/include/*.h) | $(L)
+	$(MACCC) $(MACFLAGS) -c $< -o $@
+$(L)/libbase.dylib: $(L)/libbase.o $(B)/libSystem.tbd
+	$(DYLD_LD) -dylib -install_name @rpath/libbase.dylib -fixup_chains -o $@ $<
+$(L)/libmid.dylib: $(L)/libmid.o $(L)/libbase.dylib tests/dylib/libghost.tbd
+	$(DYLD_LD) -dylib -install_name @rpath/libmid.dylib -L $(L) -lbase -L tests/dylib -weak-lghost -o $@ $<
+$(L)/libre.dylib: $(L)/libre.o $(L)/libbase.dylib
+	$(DYLD_LD) -dylib -install_name @rpath/libre.dylib -fixup_chains -L $(L) -reexport-lbase -o $@ $<
+$(L)/plugin.dylib: $(L)/plugin.o $(B)/libSystem.tbd
+	$(DYLD_LD) -dylib -install_name @rpath/plugin.dylib -undefined dynamic_lookup -o $@ $<
+$(B)/tests/dyltest.macho: $(L)/dyltest.o $(L)/libmid.dylib $(L)/libre.dylib
+	$(DYLD_LD) -L $(L) -lmid -lre -rpath @executable_path/lib -export_dynamic -o $@ $<
+$(B)/tests/dyltest.chained.macho: $(L)/dyltest.o $(L)/libmid.dylib $(L)/libre.dylib
+	$(DYLD_LD) -L $(L) -lmid -lre -rpath @executable_path/lib -export_dynamic -fixup_chains -o $@ $<
+$(L):
+	mkdir -p $@
 
 $(B)/tests/%.o: tests/%.c $(wildcard sdk/include/*.h) | $(B)/tests
 	$(MACCC) $(MACFLAGS) -c $< -o $@
@@ -43,5 +65,5 @@ $(B) $(B)/tests:
 clean:
 	rm -rf $(B)
 
-.PHONY: all tests check clean
+.PHONY: all tests dylib-tests check clean
 .PRECIOUS: $(B)/tests/%.o

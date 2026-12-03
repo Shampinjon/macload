@@ -66,6 +66,38 @@ for v in paths.macho paths.chained.macho; do
     [ "$out" == "$exp_paths" ] && [ $c == 0 ] && ok "$v" || { bad "$v (код $c)"; diff <(echo "$exp_paths") <(echo "$out"); cat "$W/err"; }
 done
 
+# Библиотеки: @rpath, реэкспорт, слабые импорты, TLS в dylib, порядок конструкторов, dlopen
+exp_dyl="конструктор libbase
+конструктор libmid (libbase уже готова: base_counter=11)
+конструктор программы
+mid_twice(21) = 42
+base_add через реэкспорт libre: 5, re_marker = 1
+данные из dylib: base_name = libbase, base_counter = 11
+слабый импорт из отсутствующей слабой библиотеки: NULL
+колбэк из dylib в программу: 16
+TLS в dylib: 5003 5006 5009 5012 | главный поток: 42
+конструктор плагина
+dlopen(plugin): ok
+plugin_entry(3) = 307
+повторный dlopen — тот же дескриптор: 1
+dlsym(RTLD_DEFAULT, mid_twice) совпадает: 1
+dlsym несуществующего: NULL, dlerror есть: 1, второй раз пусто: 1
+dlopen несуществующего: NULL
+dladdr(base_add): 1, файл libbase.dylib: 1, имя: base_add
+образов загружено: 5
+_NSGetExecutablePath: 0, оканчивается на .macho: 1"
+for v in dyltest.macho dyltest.chained.macho; do
+    for flags in "" "-s"; do
+        out=$(cd "$W" && wine "$OLDPWD/$B/macload.exe" $flags "$OLDPWD/$B/tests/$v" 2>"$W/err"); c=$?
+        [ "$out" == "$exp_dyl" ] && [ $c == 0 ] && ok "$v ${flags:-   }" || { bad "$v $flags (код $c)"; diff <(echo "$exp_dyl") <(echo "$out"); cat "$W/err"; }
+    done
+done
+
+# Нет обязательной библиотеки — понятная ошибка, как у dyld
+mkdir -p "$W/nolib" && cp "$B/tests/dyltest.macho" "$W/nolib/"
+(cd "$W" && wine "$OLDPWD/$B/macload.exe" "$W/nolib/dyltest.macho") >/dev/null 2>"$W/err"; c=$?
+grep -q "Library not loaded: @rpath/libmid.dylib" "$W/err" && [ $c == 1 ] && ok "нет библиотеки: $(head -1 "$W/err" | cut -c1-60)" || { bad "нет библиотеки (код $c)"; cat "$W/err"; }
+
 # ___chkstk_darwin: регистры сохранены, 256 КБ стека прощупаны без падения
 for v in chkstk.macho chkstk.chained.macho; do
     out=$(run_mac "$B/tests/$v"); c=$?

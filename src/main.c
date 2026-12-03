@@ -11,9 +11,7 @@
 #include "loader.h"
 
 typedef int  (SYSV *mac_main_t)(int, char **, char **, char **);
-typedef void (SYSV *mac_init_t)(int, char **, char **, char **);
 
-static macho_image g_img;
 
 /* ------------------------------------------------------------------ */
 /* Консоль. Все строки — и наши, и программы — в UTF-8, а консоль     */
@@ -80,12 +78,11 @@ static LONG WINAPI crash_handler(EXCEPTION_POINTERS *ep)
 
     fflush(stdout);
     fprintf(stderr, "\nmacload: %s (code 0x%08lx) at %p", what, er->ExceptionCode, (void *)(uintptr_t)pc);
-    const char *sym = macho_symbolize(&g_img, pc, &off);
-    if (sym) fprintf(stderr, " = %s+0x%llx", sym, (unsigned long long)off);
-    else if (pc >= (uint64_t)(uintptr_t)g_img.base && pc < (uint64_t)(uintptr_t)g_img.base + (g_img.vm_hi - g_img.vm_lo))
-        fprintf(stderr, " = vm 0x%llx", (unsigned long long)(pc - g_img.slide));
-    else
-        fprintf(stderr, " (вне образа: в macload/CRT)");
+    const char *image = NULL;
+    const char *sym = dyld_symbolize(pc, &off, &image);
+    if (sym) fprintf(stderr, " = %s+0x%llx в %s", sym, (unsigned long long)off, image);
+    else if (image) fprintf(stderr, " в %s", image);
+    else fprintf(stderr, " (вне образов: в macload/CRT)");
     if (er->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && er->NumberParameters >= 2)
         fprintf(stderr, ", %s по адресу %p",
                 er->ExceptionInformation[0] == 0 ? "чтение" : er->ExceptionInformation[0] == 1 ? "запись" : "исполнение",
@@ -99,14 +96,10 @@ static LONG WINAPI crash_handler(EXCEPTION_POINTERS *ep)
 static DWORD WINAPI run_thread(LPVOID unused)
 {
     (void)unused;
-    void *inits[256];
-    int n = macho_init_funcs(&g_img, inits, 256);
-    for (int i = 0; i < n; i++) {
-        LOG("инициализатор %p\n", inits[i]);
-        ((mac_init_t)inits[i])(g_run.argc, g_run.argv, g_run.envp, g_run.apple);
-    }
+    /* конструкторы: сначала библиотеки (в порядке зависимостей), потом программа */
+    dyld_run_initializers(g_run.argc, g_run.argv, g_run.envp, g_run.apple);
 
-    mac_main_t entry = (mac_main_t)macho_entry(&g_img);
+    mac_main_t entry = (mac_main_t)macho_entry(g_main_image);
     LOG("вызов main @ %p\n", (void *)entry);
     int r = entry(g_run.argc, g_run.argv, g_run.envp, g_run.apple);
     LOG("main вернул %d\n", r);
@@ -158,13 +151,10 @@ int main(void)
     if (i >= argc) usage();
     const char *path = argv[i];
 
-    if (macho_parse(&g_img, path) < 0) return 1;
-    if (dump) { macho_dump(&g_img); return 0; }
+    if (dump) { dyld_dump(path); return 0; }
 
-    if (macho_map(&g_img) < 0) return 1;
-    if (macho_fixup(&g_img) < 0) return 1;
-    if (macho_setup_tlv(&g_img) < 0) return 1;
-    if (macho_protect(&g_img) < 0) return 1;
+    if (!dyld_load_main(path)) return 1;      /* программа и все её .dylib */
+    if (dyld_prepare() < 0) return 1;        /* привязки, TLS, права страниц */
     libsys_init();
     SetUnhandledExceptionFilter(crash_handler);
 
@@ -180,7 +170,7 @@ int main(void)
     /* Отдельный поток с полностью закоммиченным стеком: macOS-код не умеет
      * «прощупывать» guard-страницы Windows по одной, поэтому заранее
      * выделяем весь стек (8 МБ — как на macOS по умолчанию). */
-    SIZE_T stack = g_img.stacksize ? g_img.stacksize : (8u << 20);
+    SIZE_T stack = g_main_image->stacksize ? g_main_image->stacksize : (8u << 20);
     HANDLE t = CreateThread(NULL, stack, run_thread, NULL, 0, NULL);
     if (!t) { fprintf(stderr, "macload: CreateThread: %lu\n", GetLastError()); return 1; }
     WaitForSingleObject(t, INFINITE);

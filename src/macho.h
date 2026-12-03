@@ -22,6 +22,7 @@ struct fat_arch_64 { uint32_t cputype, cpusubtype; uint64_t offset, size; uint32
 #define CPU_TYPE_ARM64   0x0100000cu
 #define MH_EXECUTE       0x2
 #define MH_DYLIB         0x6
+#define MH_BUNDLE        0x8
 #define MH_PIE           0x200000u
 
 struct mach_header_64 {
@@ -50,6 +51,8 @@ struct mach_header_64 {
 #define LC_MAIN                  (0x28 | LC_REQ_DYLD)
 #define LC_DATA_IN_CODE          0x29
 #define LC_SOURCE_VERSION        0x2a
+#define LC_LAZY_LOAD_DYLIB       0x20
+#define LC_LOAD_UPWARD_DYLIB     (0x23 | LC_REQ_DYLD)
 #define LC_BUILD_VERSION         0x32
 #define LC_DYLD_EXPORTS_TRIE     (0x33 | LC_REQ_DYLD)
 #define LC_DYLD_CHAINED_FIXUPS   (0x34 | LC_REQ_DYLD)
@@ -87,6 +90,8 @@ struct dylib_command {
     uint32_t name_offset, timestamp, current_version, compat_version;
 };
 
+struct rpath_command { uint32_t cmd, cmdsize, path_offset; };
+
 struct entry_point_command { uint32_t cmd, cmdsize; uint64_t entryoff, stacksize; };
 
 struct symtab_command { uint32_t cmd, cmdsize, symoff, nsyms, stroff, strsize; };
@@ -106,6 +111,7 @@ struct nlist_64 { uint32_t n_strx; uint8_t n_type, n_sect; uint16_t n_desc; uint
 #define N_STAB 0xe0
 #define N_TYPE 0x0e
 #define N_SECT 0xe
+#define N_EXT  0x01
 
 /* ---------- Старый формат привязок: байткод в LC_DYLD_INFO ---------- */
 #define REBASE_TYPE_POINTER                               1
@@ -137,6 +143,22 @@ struct nlist_64 { uint32_t n_strx; uint8_t n_type, n_sect; uint16_t n_desc; uint
 #define BIND_OPCODE_DO_BIND_ADD_ADDR_IMM_SCALED           0xB0
 #define BIND_OPCODE_DO_BIND_ULEB_TIMES_SKIPPING_ULEB      0xC0
 #define BIND_OPCODE_THREADED                              0xD0
+#define BIND_SYMBOL_FLAGS_WEAK_IMPORT                     0x1
+
+/* Особые номера библиотек в привязках */
+#define BIND_SPECIAL_DYLIB_SELF               0
+#define BIND_SPECIAL_DYLIB_MAIN_EXECUTABLE   (-1)
+#define BIND_SPECIAL_DYLIB_FLAT_LOOKUP       (-2)
+#define BIND_SPECIAL_DYLIB_WEAK_LOOKUP       (-3)
+
+/* Таблица экспорта (export trie) */
+#define EXPORT_SYMBOL_FLAGS_KIND_MASK          0x03
+#define EXPORT_SYMBOL_FLAGS_KIND_REGULAR       0x00
+#define EXPORT_SYMBOL_FLAGS_KIND_THREAD_LOCAL  0x01
+#define EXPORT_SYMBOL_FLAGS_KIND_ABSOLUTE      0x02
+#define EXPORT_SYMBOL_FLAGS_WEAK_DEFINITION    0x04
+#define EXPORT_SYMBOL_FLAGS_REEXPORT           0x08
+#define EXPORT_SYMBOL_FLAGS_STUB_AND_RESOLVER  0x10
 
 /* ---------- Новый формат: chained fixups (macOS 12+) ---------- */
 struct dyld_chained_fixups_header {

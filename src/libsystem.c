@@ -725,6 +725,8 @@ static void *shim_lookup_exact(const char *name)
         if (!strcmp(e->name, name)) return e->addr;
     for (const struct shim_entry *e = posixfs_shims; e->name; e++)
         if (!strcmp(e->name, name)) return e->addr;
+    for (const struct shim_entry *e = dyld_shims; e->name; e++)
+        if (!strcmp(e->name, name)) return e->addr;
     return NULL;
 }
 

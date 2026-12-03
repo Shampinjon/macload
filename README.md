@@ -25,6 +25,7 @@
 - **Обновление:** `macload --update` скачивает новую версию из релизов GitHub и заменяет себя, проверив контрольную сумму SHA-256.
 - **Свой `libSystem`:** около 300 функций. Это stdio, printf/scanf, строки, память, POSIX I/O, `stat`, `errno`, `atexit`, `qsort` и `bsearch` с колбэками, полная `math.h`, время (`strftime`, `strptime`, `timegm`), классификация символов через таблицу `_DefaultRuneLocale`, `env`, а также `*_chk`-функции `_FORTIFY_SOURCE` и варианты с суффиксами вида `$DARWIN_EXTSN`.
 - **Пути macOS и каталоги:** все абсолютные пути macOS живут в песочнице внутри папки macload (см. ниже), есть `opendir`/`readdir`/`scandir` со структурой `dirent` Apple, `mkdir`, `rmdir`, `chdir`, `getcwd`, `realpath`, `getpwuid`.
+- **Библиотеки `.dylib`** (свой dyld): поиск по `@rpath`, `@loader_path`, `@executable_path`, абсолютным путям в песочнице и рядом с программой; двухуровневые имена и таблица экспорта с реэкспортом; слабые импорты; конструкторы в порядке зависимостей; TLS в библиотеках; `dlopen`/`dlsym`/`dladdr`, `_dyld_*`, `_NSGetExecutablePath`. Пути Homebrew `@@HOMEBREW_PREFIX@@` понимаются как `/usr/local`.
 - **Первая настоящая программа:** у официальных сборок `jq` 1.7.1 и 1.8 для macOS x86_64 реализованы все импорты.
 - **Нереализованные функции:** при загрузке на их место подставляется сгенерированная заглушка. Программа падает только при реальном вызове и называет функцию: `вызвана нереализованная функция _fork`.
 - **Отчёт о падении:** с символом из таблицы Mach-O, например `EXC_BAD_ACCESS at ... = _walk_bad_pointer+0x12, запись по адресу 0x10`.
@@ -98,6 +99,26 @@ macload.exe --dump программа     # load commands, сегменты, и�
 Путь к самой программе в командной строке `macload` — это путь Windows; если такого файла
 нет, а путь начинается с `/`, он ищется в песочнице (`macload /opt/local/bin/jq`).
 
+## Библиотеки (.dylib)
+
+Программа ищет библиотеки так же, как dyld в macOS:
+
+1. `DYLD_LIBRARY_PATH` — каталоги, где ищется файл с тем же именем;
+2. `@rpath/...` — по `LC_RPATH` загружающего образа и всей цепочки до программы;
+   `@loader_path/...`, `@executable_path/...` — относительно образа или программы;
+   абсолютный путь `/usr/local/lib/x.dylib` — внутри песочницы (`root\usr\local\lib\x.dylib`);
+3. запасной вариант — файл с тем же именем рядом с программой и в
+   `DYLD_FALLBACK_LIBRARY_PATH` (по умолчанию `/usr/local/lib:/usr/lib` в песочнице).
+
+Системные библиотеки (`libSystem` и её части) не загружаются — их заменяет наша реализация.
+Если системной библиотеки Apple нет, но есть совместимая замена, она подставляется
+(`/usr/lib/libncurses.5.4.dylib` → `libncursesw.6.dylib` из Homebrew или MacPorts).
+`macload --dump программа` показывает, где найдена каждая библиотека и каких функций
+не хватает во всём графе.
+
+Чтобы запустить программу из Homebrew для Intel, разложите её и её зависимости так,
+как это сделал бы `brew`: `root\usr\local\opt\<пакет>\...` и `root\usr\local\bin\...`.
+
 ## Обновление
 
 ```bash
@@ -148,6 +169,7 @@ src/libsystem.c   HLE-libSystem: заглушки с sysv_abi и таблица 
 src/pthread.c     pthread, TLS, время
 src/libc_extra.c  математика, ctype, struct tm/strftime/strptime, stat
 src/posixfs.c     отображение путей macOS <-> Windows, каталоги, пользователь
+src/dyld.c        граф образов: поиск .dylib, export trie, инициализация, dlopen/dladdr
 src/update.c      обновление из релизов GitHub (WinHTTP, SHA-256 через BCrypt)
 src/mac_printf.c  printf/scanf поверх SysV va_list
 src/thunks.S      вариадические переходники SysV -> Win64, tlv_get_addr, ___chkstk_darwin
@@ -160,8 +182,8 @@ src/main.c        запуск: argv/env, поток со стеком, обра
   У Apple arm64 своя конвенция для вариадиков, поэтому даже на ARM это отдельная работа.
 - Пока не поддерживаются: `fork`/`exec`, сигналы, `mmap`, символические ссылки, права доступа
   (из `chmod` переносится только «только для чтения»),
-  локали кроме «C», семафоры, C++ `thread_local` с динамической инициализацией, `dlopen` и загрузка
-  других `.dylib`.
+  локали кроме «C», семафоры, C++ `thread_local` с динамической инициализацией, выгрузка библиотек
+  (`dlclose` ничего не делает), системные фреймворки Apple (CoreFoundation и др.), C++ (`libc++`).
 - `pthread_exit` в главном потоке завершает весь процесс, а на macOS процесс ждал бы остальные потоки.
-- Возможные следующие шаги: `mmap`, загрузка сторонних `.dylib`
-  (тот же загрузчик плюс экспорт-трие), рантайм Objective-C (`objc4` открыт), CoreFoundation (CF-Lite).
+- Возможные следующие шаги: функции, нужные bash (сигналы, терминал, многобайтные строки, локали,
+  regex), `libiconv` и минимальный CoreFoundation, затем `fork`/`exec`; рантайм Objective-C.
