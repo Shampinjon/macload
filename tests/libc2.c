@@ -100,5 +100,13 @@ int main(void)
     int ok = 1;
     for (int i = 0; i < 1000; i++) { int v = rand(); if (v < 0 || v > RAND_MAX) ok = 0; }
     printf("rand в [0, RAND_MAX]: %d\n", ok);
+    unsigned char rb[64] = { 0 };
+    arc4random_buf(rb, sizeof rb);
+    int nz = 0, inr = 1, seen[6] = { 0 };
+    for (int i = 0; i < 64; i++) nz += rb[i] != 0;
+    for (int i = 0; i < 600; i++) { unsigned v = arc4random_uniform(6); if (v >= 6) inr = 0; else seen[v] = 1; }
+    unsigned a1 = arc4random(), a2 = arc4random();
+    printf("arc4random: буфер заполнен: %d, uniform в [0,6) и все значения встречаются: %d, два числа различны: %d\n",
+           nz > 32, inr && seen[0] && seen[1] && seen[2] && seen[3] && seen[4] && seen[5], a1 != a2);
     return 0;
 }

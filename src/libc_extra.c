@@ -13,6 +13,7 @@
 #include <fcntl.h>
 #include <math.h>
 #include <time.h>
+#include <bcrypt.h>
 #include "loader.h"
 
 int  *libsys_errno_ptr(void);
@@ -74,6 +75,36 @@ SYSV static int m_rand(void)
     return (int)((rand_state >> 33) & 0x7fffffff);
 }
 SYSV static long long m_random(void) { return m_rand(); }
+
+/* arc4random: криптостойкие случайные числа BSD — из системного генератора Windows */
+SYSV static void m_arc4random_buf(void *buf, size_t n)
+{
+    uint8_t *p = buf;
+    while (n) {
+        ULONG chunk = n > 0x10000000 ? 0x10000000 : (ULONG)n;
+        if (BCryptGenRandom(NULL, p, chunk, BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0) {
+            fprintf(stderr, "macload: системный генератор случайных чисел недоступен\n");
+            macload_exit_process(134);
+        }
+        p += chunk;
+        n -= chunk;
+    }
+}
+SYSV static uint32_t m_arc4random(void) { uint32_t v; m_arc4random_buf(&v, sizeof v); return v; }
+SYSV static uint32_t m_arc4random_uniform(uint32_t bound)
+{
+    /* без перекоса по модулю: отбрасываем значения ниже 2^32 mod bound */
+    if (bound < 2) return 0;
+    uint32_t min = (uint32_t)(-bound) % bound, r;
+    do r = m_arc4random(); while (r < min);
+    return r % bound;
+}
+SYSV static int m_getentropy(void *buf, size_t n)
+{
+    if (n > 256) { SET_ERRNO(5); return -1; }   /* EIO, как на macOS */
+    m_arc4random_buf(buf, n);
+    return 0;
+}
 SYSV static void m_srandom(unsigned s) { m_srand(s); }
 
 /* ------------------------------------------------------------------ */
@@ -696,6 +727,8 @@ const struct shim_entry extra_shims[] = {
     F(_yn, m_yn), F(_lround, m_lround), F(_llround, m_lround), F(_lrint, m_lrint), F(_llrint, m_lrint),
     F(___isinfd, m_isinf), F(___isnand, m_isnan),
     F(_rand, m_rand), F(_srand, m_srand), F(_random, m_random), F(_srandom, m_srandom),
+    F(_arc4random, m_arc4random), F(_arc4random_buf, m_arc4random_buf),
+    F(_arc4random_uniform, m_arc4random_uniform), F(_getentropy, m_getentropy),
     /* ctype */
     F(__DefaultRuneLocale, &mac_default_rune_locale),
     F(___maskrune, m___maskrune), F(___tolower, m___tolower), F(___toupper, m___toupper),

@@ -5,6 +5,9 @@
 #define EXIT_FAILURE 1
 #define RAND_MAX 0x7fffffff
 int  rand(void);
+unsigned int arc4random(void);
+void arc4random_buf(void *, size_t);
+unsigned int arc4random_uniform(unsigned int);
 void srand(unsigned);
 char *realpath(const char *, char *) __asm("_realpath$DARWIN_EXTSN");
 void  *malloc(size_t);
