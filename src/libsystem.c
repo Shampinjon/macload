@@ -551,7 +551,7 @@ static const struct { const char *name; void *addr; } shims[] = {
     F(___stack_chk_guard, &mac_stack_chk_guard),
     /* процесс */
     F(___stack_chk_fail, m___stack_chk_fail),
-    F(___chkstk_darwin, m_chkstk_darwin),
+    F(____chkstk_darwin, m_chkstk_darwin),   /* C-имя ___chkstk_darwin + '_' от Mach-O */
     F(___error, m___error),
     F(_exit, m_exit),
     F(__exit, m__exit),
@@ -693,13 +693,34 @@ static const struct { const char *name; void *addr; } shims[] = {
     F(___sincos_stret, m___sincos_stret),
 };
 
-void *shim_lookup(const char *name)
+static void *shim_lookup_exact(const char *name)
 {
     for (size_t i = 0; i < sizeof shims / sizeof shims[0]; i++)
         if (!strcmp(shims[i].name, name)) return shims[i].addr;
     for (const struct shim_entry *e = pthread_shims; e->name; e++)
         if (!strcmp(e->name, name)) return e->addr;
     return NULL;
+}
+
+/*
+ * Apple помечает варианты функций суффиксами: _fopen$DARWIN_EXTSN,
+ * _realpath$DARWIN_EXTSN, _write$UNIX2003… Это та же функция с POSIX-
+ * поведением, и наша реализация подходит. Исключение — $INODE64:
+ * такие варианты работают с другой раскладкой struct stat/dirent,
+ * их нужно реализовывать отдельно.
+ */
+void *shim_lookup(const char *name)
+{
+    void *a = shim_lookup_exact(name);
+    if (a) return a;
+    const char *dollar = strchr(name, '$');
+    if (!dollar || strstr(dollar, "INODE64")) return NULL;
+    char base[128];
+    size_t n = (size_t)(dollar - name);
+    if (n >= sizeof base) return NULL;
+    memcpy(base, name, n);
+    base[n] = 0;
+    return shim_lookup_exact(base);
 }
 
 void libsys_init(void)

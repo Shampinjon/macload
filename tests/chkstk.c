@@ -7,7 +7,7 @@ int main(void)
     long size = 0x40000, after;
     __asm__ volatile(
         "movq %1, %%rax\n\t"
-        "call ___chkstk_darwin\n\t"
+        "call ____chkstk_darwin\n\t"
         "subq %%rax, %%rsp\n\t"
         "movq $1, (%%rsp)\n\t"        /* самая нижняя страница нового кадра */
         "addq %%rax, %%rsp\n\t"
