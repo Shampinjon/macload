@@ -12,11 +12,13 @@ static void show_realpath(const char *p)
     printf("realpath(%s) = %s\n", p, realpath(p, buf) ? buf : "NULL");
 }
 
-/* файл существует по пути Windows внутри MACLOAD_ROOT? */
+/* файл существует по пути Windows внутри корня? Корень — MACLOAD_ROOT или, по умолчанию,
+ * папка root рядом с macload.exe (run_examples.bat запускает примеры из этой папки) */
 static int in_root(const char *rel)
 {
+    const char *root = getenv("MACLOAD_ROOT");
     char p[2048];
-    snprintf(p, sizeof p, "%s\\%s", getenv("MACLOAD_ROOT"), rel);
+    snprintf(p, sizeof p, "%s\\%s", root && *root ? root : "root", rel);
     FILE *f = fopen(p, "r");
     if (f) fclose(f);
     return f != NULL;
