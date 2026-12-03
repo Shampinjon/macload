@@ -12,6 +12,7 @@
 | Тег | `pr<версия>` для пре-альфы | `pr0.0.2` |
 | Заголовок | `Pre-alpha <версия>` | `Pre-alpha 0.0.2` |
 | Описание | коротко, на двух языках: строка по-русски, затем по-английски | `Начальная версия программы` / `Initial version of the program` |
+| Пометка про .exe | в каждом описании, где приложен `macload.exe`, после основного текста — тоже на двух языках | `Отдельный macload.exe скачивать не нужно: он есть в архиве и нужен для команды macload --update.` / `No need to download macload.exe separately: it is included in the archive and is used by macload --update.` |
 | Флаг | Pre-release | |
 | Архив | `macload-<версия>-prealpha.zip` | `macload-0.0.2-prealpha.zip` |
 | Отдельный файл | `macload.exe` — обязательно прикладывать к релизу: его скачивает `macload --update` | |
