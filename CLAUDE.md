@@ -72,4 +72,7 @@ Apple SecTrust (заглушки). **Следующее: ждать от вла�
 песочницы (find_program в main.c). Для coreutils реализованы *at-функции и fd каталогов
 (atfuncs.c) — по импортам всё закрыто.
 
+Диагностика у владельца: `MACLOAD_TRACE=1` (trace.c) — журнал вызовов импортов в
+`/tmp/macload-trace-<pid>.log` песочницы; просить у владельца хвост журнала.
+
 Тесты: `make check` (Wine; нужен каталог `/run/user/0`, иначе Wine 9 из Ubuntu падает).

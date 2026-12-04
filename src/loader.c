@@ -589,6 +589,7 @@ static void apply_bind(macho_image *img, uint64_t slot, const char *sym, int64_t
     (void)ctx;
     if (kind == BIND_WEAK) return;  /* слабые определения (C++): оставляем свои */
     void *a = dyld_resolve(img, ord, sym, weak_import);
+    if (g_trace && a && !addend) a = trace_wrap(sym, a);
     /* отсутствующий слабый импорт — это NULL, и addend к нему не прибавляют */
     *(uint64_t *)host(img, slot) = a ? (uint64_t)(uintptr_t)a + addend : 0;
     LOG("  bind %-28s -> %p%s%s\n", sym, a, kind == BIND_LAZY ? " (lazy)" : "", weak_import ? " (weak)" : "");

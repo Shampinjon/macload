@@ -463,7 +463,7 @@ void *dyld_resolve(macho_image *img, int ord, const char *sym, int weak_import)
 
 typedef void (SYSV *mac_init_t)(int, char **, char **, char **);
 
-static void init_image(macho_image *im)
+SYSV static void init_image(macho_image *im)
 {
     if (!im || im->inited || im->visiting) return;
     im->visiting = 1;
@@ -593,6 +593,7 @@ SYSV static void *m_dlsym(void *handle, const char *name)
     }
     ReleaseSRWLockShared(&g_lock);
     if (!a) set_dlerror("dlsym(%s): symbol not found%s", name, "");
+    else if (g_trace) a = trace_wrap(ml_strdup(sym), a);   /* тот же адрес, что у привязки */
     return a;
 }
 
@@ -609,6 +610,7 @@ typedef struct { const char *dli_fname; void *dli_fbase; const char *dli_sname; 
 
 SYSV static int m_dladdr(const void *addr, mac_dl_info *info)
 {
+    if (g_trace) addr = trace_unwrap(addr);
     macho_image *im = image_of((uint64_t)(uintptr_t)addr);
     if (!im) return 0;
     char *fname = ts_get()->dl_fname, *sname = ts_get()->dl_sname;
@@ -718,4 +720,22 @@ void dyld_dump(const char *path)
                            x->dylib_cmd[i] == LC_LOAD_WEAK_DYLIB ? " (слабая — допустимо)" : "");
         }
     }
+}
+
+/* 1 — адрес в секции кода загруженного образа, 0 — в другой его части, -1 — не наш образ */
+int dyld_addr_is_code(const void *a)
+{
+    for (macho_image *im = g_images; im; im = im->next) {
+        if (!im->base) continue;
+        uint64_t vm = (uint64_t)((const uint8_t *)a - im->base) + im->vm_lo;
+        if ((const uint8_t *)a < im->base || vm >= im->vm_hi) continue;
+        for (int i = 0; i < im->nsegs; i++)
+            for (uint32_t k = 0; k < im->segs[i].nsects; k++) {
+                const struct section_64 *s = &im->segs[i].sects[k];
+                if (vm >= s->addr && vm < s->addr + s->size)
+                    return (s->flags & 0x80000400u) != 0;   /* PURE_/SOME_INSTRUCTIONS */
+            }
+        return 0;
+    }
+    return -1;
 }

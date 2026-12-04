@@ -106,13 +106,14 @@ SYSV static int m_atexit(mac_vfn f)
 
 void libsys_exit(int code)
 {
+    trace_note("=== exit(%d)", code);
     while (n_atexit > 0) atexit_fns[--n_atexit]();
     fflush(NULL);
     exit(code);
 }
 
 SYSV static void m_exit(int c)  { libsys_exit(c); }
-SYSV static void m__exit(int c) { console_restore(); _exit(c); }
+SYSV static void m__exit(int c) { trace_note("=== _exit(%d)", c); console_restore(); _exit(c); }
 SYSV static void m_abort(void)
 {
     fflush(stdout);

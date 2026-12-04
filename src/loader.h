@@ -160,6 +160,14 @@ int   macho_setup_tlv(macho_image *img);
 
 /* update.c */
 const char *macload_version(void);
+
+/* trace.c: MACLOAD_TRACE=1 — журнал вызовов */
+extern int g_trace;
+int   trace_init(void);
+void *trace_wrap(const char *sym, void *target);
+const void *trace_unwrap(const void *p);
+void  trace_note(const char *fmt, ...);
+int   dyld_addr_is_code(const void *a);
 void  update_cleanup(void);
 int   update_check(void);
 int   update_install(int assume_yes);

@@ -273,3 +273,71 @@ m_siglongjmp:
     jmpq    *56(%rdi)
 
 SYSV_VARIADIC thunk_fscanf, impl_fscanf
+
+/*
+ * Трассировка (trace.c). Переходник: r11 = запись, затем сюда.
+ * Сохраняем аргументы SysV (rdi rsi rdx rcx r8 r9, al, xmm0-7),
+ * trace_enter(запись, регистры) пишет журнал и возвращает адрес функции.
+ */
+    .globl  trace_common
+    .p2align 4
+trace_common:
+    pushq   %rdi
+    pushq   %rsi
+    pushq   %rdx
+    pushq   %rcx
+    pushq   %r8
+    pushq   %r9
+    pushq   %rax
+    pushq   %r11
+    subq    $168, %rsp
+    movdqu  %xmm0, 32(%rsp)
+    movdqu  %xmm1, 48(%rsp)
+    movdqu  %xmm2, 64(%rsp)
+    movdqu  %xmm3, 80(%rsp)
+    movdqu  %xmm4, 96(%rsp)
+    movdqu  %xmm5, 112(%rsp)
+    movdqu  %xmm6, 128(%rsp)
+    movdqu  %xmm7, 144(%rsp)
+    movq    %r11, %rcx
+    leaq    168(%rsp), %rdx
+    callq   trace_enter
+    movq    %rax, %r10
+    movdqu  32(%rsp), %xmm0
+    movdqu  48(%rsp), %xmm1
+    movdqu  64(%rsp), %xmm2
+    movdqu  80(%rsp), %xmm3
+    movdqu  96(%rsp), %xmm4
+    movdqu  112(%rsp), %xmm5
+    movdqu  128(%rsp), %xmm6
+    movdqu  144(%rsp), %xmm7
+    addq    $168, %rsp
+    popq    %r11
+    popq    %rax
+    popq    %r9
+    popq    %r8
+    popq    %rcx
+    popq    %rdx
+    popq    %rsi
+    popq    %rdi
+    jmpq    *%r10
+
+/* Сюда возвращается отслеживаемая функция: результат в rax/rdx/xmm0/xmm1 */
+    .globl  trace_ret
+    .p2align 4
+trace_ret:
+    pushq   %rax
+    pushq   %rdx
+    subq    $64, %rsp
+    movdqu  %xmm0, 32(%rsp)
+    movdqu  %xmm1, 48(%rsp)
+    movq    %rax, %rcx
+    leaq    80(%rsp), %rdx
+    callq   trace_leave
+    movq    %rax, %r10
+    movdqu  32(%rsp), %xmm0
+    movdqu  48(%rsp), %xmm1
+    addq    $64, %rsp
+    popq    %rdx
+    popq    %rax
+    jmpq    *%r10

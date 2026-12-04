@@ -40,6 +40,7 @@ void console_restore(void)
 
 void macload_exit_process(int code)
 {
+    trace_note("=== выход с кодом %d", code);
     fflush(NULL);
     console_restore();
     ExitProcess(code);
@@ -49,6 +50,7 @@ void macload_exit_process(int code)
  * наверху — привычный для shell 128 + номер сигнала */
 void exit_signal(int sig)
 {
+    trace_note("=== смерть от сигнала %d", sig);
     fflush(NULL);
     if (g_is_child) ExitProcess(0x4D4C0000u | (unsigned)sig);
     macload_exit_process(128 + sig);
@@ -287,6 +289,7 @@ int main(void)
 
     if (dump) { dyld_dump(path); return 0; }
 
+    trace_init();                             /* MACLOAD_TRACE=1 */
     if (!dyld_load_main(path)) return 1;      /* программа и все её .dylib */
     if (dyld_prepare() < 0) return 1;        /* привязки, TLS, права страниц */
     libsys_init();
