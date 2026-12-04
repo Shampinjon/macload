@@ -201,6 +201,7 @@ static void usage(void)
             "  macload --version            версия\n"
             "  macload --check-update       проверить, есть ли новая версия\n"
             "  macload --update [-y]        скачать и установить новую версию\n"
+            "  macload --channel [dev|stable]  обновляться сборками для разработки или релизами\n"
             "  macload --brew пакет         установить сборку Homebrew для Intel Mac в песочницу\n"
             "  macload --setup              установить базовый набор (bash, ls, cat...)\n"
             "  macload                      открыть bash (при первом запуске — предложит установить)\n"
@@ -273,7 +274,8 @@ int main(void)
     LocalFree(wargv);
 
     update_cleanup();
-    if (argc >= 2 && !strcmp(argv[1], "--version")) { printf("macload %s\n", macload_version()); return 0; }
+    if (argc >= 2 && !strcmp(argv[1], "--version")) { printf("macload %s\n", macload_version_full()); return 0; }
+    if (argc >= 2 && !strcmp(argv[1], "--channel")) return update_channel(argc >= 3 ? argv[2] : NULL);
     if (argc >= 2 && !strcmp(argv[1], "--check-update")) return update_check();
     if (!posixfs_root_safe()) {
         char *r = posixfs_root() ? w_to_u8(posixfs_root()) : "?";

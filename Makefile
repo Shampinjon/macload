@@ -3,6 +3,8 @@
 WINCC   ?= x86_64-w64-mingw32-gcc
 WINFLAGS = -O2 -g -Wall -Wextra -std=gnu11 -Wno-unused-parameter
 VERSION := $(shell cat VERSION)
+# Сборка для разработки (GitHub Actions): BUILD_NUMBER и BUILD_COMMIT из окружения
+BUILD_DEFS = $(if $(BUILD_NUMBER),-DMACLOAD_BUILD='"$(BUILD_NUMBER)"' -DMACLOAD_COMMIT='"$(BUILD_COMMIT)"')
 WINLIBS  = -static -lwinhttp -lbcrypt -lws2_32
 
 MACCC    ?= clang
@@ -25,7 +27,7 @@ all: $(B)/macload.exe tests
 # fork() копирует их в потомка (vmem.c). Адрес .exe фиксирован (без ASLR),
 # иначе у потомка переменные оказались бы в другом месте.
 $(B)/obj/%.o: src/%.c src/*.h VERSION | $(B)/obj
-	$(WINCC) $(WINFLAGS) -DMACLOAD_VERSION='"$(VERSION)"' -c -o $@ $<
+	$(WINCC) $(WINFLAGS) -DMACLOAD_VERSION='"$(VERSION)"' $(BUILD_DEFS) -c -o $@ $<
 	$(OBJCOPY) --rename-section .data=.mldata --rename-section .bss=.mlbss,alloc $@
 $(B)/obj/thunks.o: src/thunks.S | $(B)/obj
 	$(WINCC) -c -o $@ $<

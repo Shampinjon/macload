@@ -164,6 +164,8 @@ int   macho_setup_tlv(macho_image *img);
 
 /* update.c */
 const char *macload_version(void);
+const char *macload_version_full(void);   /* с номером сборки dev */
+int   update_channel(const char *arg);
 
 /* trace.c: MACLOAD_TRACE=1 — журнал вызовов */
 extern int g_trace;

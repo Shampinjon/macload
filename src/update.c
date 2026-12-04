@@ -4,6 +4,13 @@
  *   macload --version         версия
  *   macload --check-update    есть ли новая версия
  *   macload --update [-y]     скачать и установить новую версию
+ *   macload --channel [dev|stable]  канал обновлений
+ *
+ * Каналы: stable — релизы владельца (теги prX.Y.Z); dev — сборка для
+ * разработки, которую GitHub Actions публикует при каждом push в ветку dev
+ * (пре-релиз с тегом dev, в названии — номер сборки). Канал хранится в
+ * файле macload.channel рядом с .exe; без файла сборка dev следит за dev,
+ * остальные — за stable.
  *
  * Порядок: список релизов (API GitHub) -> самый новый тег prX.Y.Z ->
  * файл macload.exe из этого релиза -> проверка SHA-256 (GitHub отдаёт её
@@ -28,9 +35,27 @@
 
 #define RELEASES_URL "https://api.github.com/repos/Shampinjon/macload/releases?per_page=30"
 #define SITE_URL     "https://github.com/Shampinjon/macload"   /* лента релизов и прямые ссылки */
+#define DEV_URL      "https://api.github.com/repos/Shampinjon/macload/releases/tags/dev"
 #define ASSET_NAME   "macload.exe"
 
+#ifndef MACLOAD_BUILD
+#define MACLOAD_BUILD ""          /* номер сборки dev (GitHub Actions); пусто — обычная сборка */
+#endif
+#ifndef MACLOAD_COMMIT
+#define MACLOAD_COMMIT ""
+#endif
+
 const char *macload_version(void) { return MACLOAD_VERSION; }
+
+/* Строка для --version: «0.0.5-prealpha» или «0.0.5-prealpha build 42 (abc1234)» */
+const char *macload_version_full(void)
+{
+    static char s[128];
+    if (!MACLOAD_BUILD[0]) return MACLOAD_VERSION;
+    snprintf(s, sizeof s, "%s build %s%s%s%s", MACLOAD_VERSION, MACLOAD_BUILD,
+             MACLOAD_COMMIT[0] ? " (" : "", MACLOAD_COMMIT, MACLOAD_COMMIT[0] ? ")" : "");
+    return s;
+}
 
 /* ------------------------------------------------------------------ */
 /* Мини-JSON: ровно столько, сколько нужно для ответа API              */
@@ -336,6 +361,7 @@ typedef struct {
     const char *url, *digest;       /* файл macload.exe; NULL, если его нет в релизе */
     long long size;
     int from_feed;                  /* найдено через ленту: нет SHA-256 и описания */
+    int build;                      /* канал dev: номер сборки */
 } release_info;
 
 static const char *env_or(const char *name, const char *def)
@@ -364,6 +390,49 @@ static void explain_api_error(long status, const char *body)
     } else {
         fprintf(stderr, "macload: API GitHub ответил HTTP %ld%s%s\n", status, msg ? ": " : "", msg ? msg : "");
     }
+}
+
+/* Файл macload.exe из релиза: ссылка, SHA-256, размер */
+static void take_asset(release_info *ri, const jval *r)
+{
+    ri->url = ri->digest = NULL;
+    ri->size = 0;
+    jval *assets = j_get(r, "assets");
+    for (int k = 0; assets && assets->t == J_ARR && k < assets->n; k++) {
+        const char *an = j_str(assets->items[k], "name");
+        if (an && !_stricmp(an, ASSET_NAME)) {
+            ri->url = j_str(assets->items[k], "browser_download_url");
+            ri->digest = j_str(assets->items[k], "digest");
+            jval *sz = j_get(assets->items[k], "size");
+            ri->size = sz && sz->t == J_NUM ? atoll(sz->s) : 0;
+        }
+    }
+}
+
+/* Канал dev: пре-релиз с тегом dev, в названии «... build N» */
+static int find_dev(release_info *ri)
+{
+    wchar_t url[2048];
+    to_w(env_or("MACLOAD_UPDATE_DEV_URL", DEV_URL), url, 2048);
+    char *json; size_t len;
+    long st = http_get(url, &json, &len);
+    if (st < 0) return -1;
+    if (st == 404) { fprintf(stderr, "macload: сборок для разработки пока нет\n"); return -1; }
+    if (st != 200) { explain_api_error(st, json); return -1; }
+    const char *p = json;
+    jval *r = j_value(&p, 0);
+    if (!r || r->t != J_OBJ) { fprintf(stderr, "macload: не удалось разобрать ответ GitHub\n"); return -1; }
+    memset(ri, 0, sizeof *ri);
+    ri->tag = j_str(r, "tag_name");
+    ri->name = j_str(r, "name");
+    ri->body = j_str(r, "body");
+    ri->page = j_str(r, "html_url");
+    const char *b = ri->name ? strstr(ri->name, "build ") : NULL;
+    ri->build = b ? atoi(b + 6) : 0;
+    if (ri->build <= 0) { fprintf(stderr, "macload: у сборки для разработки нет номера в названии\n"); return -1; }
+    parse_ver(ri->name ? ri->name : "", ri->ver);
+    take_asset(ri, r);
+    return 0;
 }
 
 /* Основной путь: API GitHub — версии, файлы и их SHA-256 */
@@ -396,18 +465,7 @@ static int find_latest_api(release_info *ri)
         ri->name = j_str(r, "name");
         ri->body = j_str(r, "body");
         ri->page = j_str(r, "html_url");
-        ri->url = ri->digest = NULL;
-        ri->size = 0;
-        jval *assets = j_get(r, "assets");
-        for (int k = 0; assets && assets->t == J_ARR && k < assets->n; k++) {
-            const char *an = j_str(assets->items[k], "name");
-            if (an && !_stricmp(an, ASSET_NAME)) {
-                ri->url = j_str(assets->items[k], "browser_download_url");
-                ri->digest = j_str(assets->items[k], "digest");
-                jval *sz = j_get(assets->items[k], "size");
-                ri->size = sz && sz->t == J_NUM ? atoll(sz->s) : 0;
-            }
-        }
+        take_asset(ri, r);
     }
     if (!found) { fprintf(stderr, "macload: в репозитории нет релизов с версией в теге\n"); return -1; }
     return 0;
@@ -468,8 +526,9 @@ static int find_latest(release_info *ri)
 
 static void print_release(const release_info *ri)
 {
-    printf("Новая версия: %d.%d.%d (тег %s%s%s)\n", ri->ver[0], ri->ver[1], ri->ver[2], ri->tag,
-           ri->name ? ", " : "", ri->name ? ri->name : "");
+    if (ri->build) printf("Новая сборка для разработки: build %d (%s)\n", ri->build, ri->name ? ri->name : "dev");
+    else printf("Новая версия: %d.%d.%d (тег %s%s%s)\n", ri->ver[0], ri->ver[1], ri->ver[2], ri->tag,
+                ri->name ? ", " : "", ri->name ? ri->name : "");
     if (ri->body && *ri->body) {
         printf("Что нового:\n");
         const char *s = ri->body;
@@ -547,17 +606,84 @@ void update_cleanup(void)
     DeleteFileW(o);     /* остаток прошлого обновления; если файла нет — ничего страшного */
 }
 
-int update_check(void)
+/* ------------------------------------------------------------------ */
+/* Канал обновлений                                                     */
+/* ------------------------------------------------------------------ */
+
+static void channel_file(wchar_t *p)
 {
-    int cur[3];
-    parse_ver(MACLOAD_VERSION, cur);
-    printf("Текущая версия: %s\n", MACLOAD_VERSION);
-    release_info ri;
-    if (find_latest(&ri) < 0) return 1;
-    if (cmp_ver(ri.ver, cur) <= 0) {
-        printf("Обновлений нет: последняя версия на GitHub — %d.%d.%d (%s)\n", ri.ver[0], ri.ver[1], ri.ver[2], ri.tag);
+    GetModuleFileNameW(NULL, p, MAX_PATH);
+    wchar_t *s = wcsrchr(p, L'\\');
+    wcscpy(s ? s + 1 : p, L"macload.channel");
+}
+
+/* 1 — dev, 0 — stable */
+static int channel_dev(void)
+{
+    wchar_t p[MAX_PATH + 32];
+    channel_file(p);
+    FILE *f = _wfopen(p, L"r");
+    if (f) {
+        char b[32] = "";
+        if (!fgets(b, sizeof b, f)) b[0] = 0;
+        fclose(f);
+        if (!strncmp(b, "dev", 3)) return 1;
+        if (!strncmp(b, "stable", 6)) return 0;
+    }
+    return MACLOAD_BUILD[0] != 0;
+}
+
+int update_channel(const char *arg)
+{
+    if (!arg) {
+        printf("Канал обновлений: %s\n", channel_dev() ? "dev (сборки для разработки)" : "stable (релизы)");
+        printf("Сменить: macload --channel dev  или  macload --channel stable\n");
         return 0;
     }
+    if (strcmp(arg, "dev") && strcmp(arg, "stable")) {
+        fprintf(stderr, "macload: канал — dev или stable\n");
+        return 1;
+    }
+    wchar_t p[MAX_PATH + 32];
+    channel_file(p);
+    FILE *f = _wfopen(p, L"w");
+    if (!f) { fprintf(stderr, "macload: не удалось записать macload.channel рядом с macload.exe\n"); return 1; }
+    fprintf(f, "%s\n", arg);
+    fclose(f);
+    if (!strcmp(arg, "dev"))
+        printf("Канал обновлений: dev. Сборки для разработки выходят при каждом изменении и могут\n"
+               "работать хуже релизов. Проверить: macload --check-update, установить: macload --update\n");
+    else
+        printf("Канал обновлений: stable (релизы). Установить последний релиз: macload --update\n");
+    return 0;
+}
+
+/* Найти, что ставить. 1 — есть обновление, 0 — нет, -1 — ошибка */
+static int find_update(release_info *ri)
+{
+    int cur[3], cur_build = atoi(MACLOAD_BUILD);
+    parse_ver(MACLOAD_VERSION, cur);
+    printf("Текущая версия: %s, канал %s\n", macload_version_full(), channel_dev() ? "dev" : "stable");
+    if (channel_dev()) {
+        if (find_dev(ri) < 0) return -1;
+        if (ri->build <= cur_build) {
+            printf("Обновлений нет: последняя сборка для разработки — build %d\n", ri->build);
+            return 0;
+        }
+        return 1;
+    }
+    if (find_latest(ri) < 0) return -1;
+    int c = cmp_ver(ri->ver, cur);
+    if (c > 0 || (c == 0 && cur_build)) return 1;     /* со сборки dev — на релиз той же версии */
+    printf("Обновлений нет: последняя версия на GitHub — %d.%d.%d (%s)\n", ri->ver[0], ri->ver[1], ri->ver[2], ri->tag);
+    return 0;
+}
+
+int update_check(void)
+{
+    release_info ri;
+    int r = find_update(&ri);
+    if (r <= 0) return r < 0;
     print_release(&ri);
     if (!ri.url) printf("В релизе нет файла %s — обновить автоматически не получится, скачайте архив: %s\n",
                         ASSET_NAME, ri.page ? ri.page : "");
@@ -568,15 +694,9 @@ int update_check(void)
 
 int update_install(int assume_yes)
 {
-    int cur[3];
-    parse_ver(MACLOAD_VERSION, cur);
-    printf("Текущая версия: %s\n", MACLOAD_VERSION);
     release_info ri;
-    if (find_latest(&ri) < 0) return 1;
-    if (cmp_ver(ri.ver, cur) <= 0) {
-        printf("Обновлений нет: у вас последняя версия.\n");
-        return 0;
-    }
+    int r = find_update(&ri);
+    if (r <= 0) return r < 0;
     print_release(&ri);
     if (!ri.url) {
         fprintf(stderr, "macload: в релизе %s нет файла %s — скачайте архив вручную: %s\n",
@@ -632,10 +752,15 @@ int update_install(int assume_yes)
     }
     CloseHandle(f);
 
-    char out[256];
+    /* Пробный запуск: новая версия должна назвать себя ожидаемым номером */
+    char out[256], want[64];
     int nv[3];
-    if (probe_version(newp, out, sizeof out) < 0 || strncmp(out, "macload ", 8) ||
-        !parse_ver(out + 8, nv) || cmp_ver(nv, ri.ver)) {
+    int ok = probe_version(newp, out, sizeof out) == 0 && !strncmp(out, "macload ", 8) && parse_ver(out + 8, nv);
+    if (ok && ri.build) {
+        snprintf(want, sizeof want, " build %d", ri.build);
+        ok = strstr(out, want) != NULL;
+    } else if (ok) ok = !cmp_ver(nv, ri.ver);
+    if (!ok) {
         DeleteFileW(newp);
         fprintf(stderr, "macload: новая версия не прошла пробный запуск, обновление отменено\n");
         return 1;
@@ -654,6 +779,7 @@ int update_install(int assume_yes)
         fprintf(stderr, "macload: не удалось установить новый файл (ошибка %lu), оставлена старая версия\n", e);
         return 1;
     }
-    printf("Готово: macload обновлён до %d.%d.%d.\n", nv[0], nv[1], nv[2]);
+    size_t ol = strcspn(out, "\r\n");
+    printf("Готово: установлен %.*s.\n", (int)ol, out);
     return 0;
 }

@@ -1,0 +1,57 @@
+# Сборка для разработки: при каждом push в ветку dev собрать macload и
+# опубликовать пре-релиз с тегом dev (он перезаписывается каждый раз).
+# Его скачивает «macload --update» на канале dev (macload --channel dev).
+# Обычные релизы (теги prX.Y.Z) владелец по-прежнему создаёт вручную.
+name: Dev build
+
+on:
+  push:
+    branches: [dev]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: dev-build
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 20
+
+      - name: Install toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64 clang-18 lld-18 zip
+
+      - name: Build
+        env:
+          BUILD_NUMBER: ${{ github.run_number }}
+        run: |
+          export BUILD_COMMIT="${GITHUB_SHA::7}"
+          make MACCC=clang-18
+          MACCC=clang-18 tools/package.sh
+
+      - name: Publish dev pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          N: ${{ github.run_number }}
+        run: |
+          V=$(cat VERSION)
+          {
+            echo "Сборка для разработки $V build $N, коммит ${GITHUB_SHA::7}. Может работать хуже релизов."
+            echo "Development build $V build $N, commit ${GITHUB_SHA::7}. May be less stable than releases."
+            echo
+            echo "Установить / Install: macload --channel dev, затем / then macload --update"
+            echo
+            git log -10 --format='- %s'
+          } > notes.md
+          gh release delete dev --yes --cleanup-tag || true
+          gh release create dev --prerelease --target "$GITHUB_SHA" \
+            --title "Dev $V build $N" --notes-file notes.md \
+            "dist/macload-$V.zip" dist/macload.exe
