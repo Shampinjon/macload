@@ -64,6 +64,8 @@ packages.macports.org из облачной сессии отвечал 501). С
 Ошибка git clone (путь `C:/x/C:/x/...`) исправлена по решению владельца: при запуске снаружи
 песочницы программа стартует в `/Users/<имя>` (posixfs_enter_sandbox; `MACLOAD_KEEP_CWD=1` —
 остаться). Владелец выбрал строгую песочницу: `/Volumes/C` и другие пути к реальным дискам НЕ
-делать. **Следующее: сеть (Winsock) для `git clone https://`.**
+делать. Сеть сделана (sock.c). curl/git-remote-https по --dump грузятся целиком; проверку TLS делает
+openssl по файлу сертификатов (переменные GIT_SSL_CAINFO и др. ставит posixfs_init), а не
+Apple SecTrust (заглушки). **Следующее: ждать от владельца результат `git clone https://`.**
 
 Тесты: `make check` (Wine; нужен каталог `/run/user/0`, иначе Wine 9 из Ubuntu падает).

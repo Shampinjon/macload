@@ -554,6 +554,20 @@ void posixfs_init(void)
     libsys_setenv_default("USER", g_user);
     libsys_setenv_default("LOGNAME", g_user);
     libsys_setenv_default("SHELL", "/bin/bash");
+    /* Программы из --brew: на Mac их находят через символические ссылки и настройки
+     * Homebrew, у нас — подсказываем переменными окружения */
+    static const char *const hints[][2] = {
+        { "/usr/local/etc/ca-certificates/cert.pem", "SSL_CERT_FILE" },
+        { "/usr/local/etc/ca-certificates/cert.pem", "CURL_CA_BUNDLE" },
+        { "/usr/local/etc/ca-certificates/cert.pem", "GIT_SSL_CAINFO" },
+        { "/usr/local/opt/git/libexec/git-core", "GIT_EXEC_PATH" },
+        { "/usr/local/opt/git/share/git-core/templates", "GIT_TEMPLATE_DIR" },
+    };
+    for (size_t i = 0; i < sizeof hints / sizeof hints[0]; i++) {
+        wchar_t *w = path_to_win(hints[i][0]);
+        if (GetFileAttributesW(w) != INVALID_FILE_ATTRIBUTES) libsys_setenv_default(hints[i][1], hints[i][0]);
+        free(w);
+    }
     /* Консоль Windows 10+ понимает последовательности xterm (tty.c включает VT) */
     DWORD cm;
     if (GetConsoleMode(GetStdHandle(STD_OUTPUT_HANDLE), &cm)) libsys_setenv_default("TERM", "xterm-256color");
@@ -575,6 +589,36 @@ int posixfs_enter_sandbox(void)
     return ok;
 }
 
+/* getpwuid_r/getpwnam_r: копия записи в буфер программы */
+static int pw_copy(const mac_passwd *src, mac_passwd *dst, char *buf, size_t len, mac_passwd **res)
+{
+    *res = NULL;
+    if (!src) return 0;
+    const char *f[6] = { src->pw_name, src->pw_passwd, src->pw_class, src->pw_gecos, src->pw_dir, src->pw_shell };
+    char *out[6];
+    size_t used = 0;
+    for (int i = 0; i < 6; i++) {
+        size_t n = strlen(f[i] ? f[i] : "") + 1;
+        if (used + n > len) return M_ERANGE;
+        out[i] = buf + used;
+        memcpy(out[i], f[i] ? f[i] : "", n);
+        used += n;
+    }
+    *dst = *src;
+    dst->pw_name = out[0]; dst->pw_passwd = out[1]; dst->pw_class = out[2];
+    dst->pw_gecos = out[3]; dst->pw_dir = out[4]; dst->pw_shell = out[5];
+    *res = dst;
+    return 0;
+}
+SYSV static int m_getpwuid_r(unsigned uid, mac_passwd *pw, char *buf, size_t len, mac_passwd **res)
+{
+    return pw_copy(m_getpwuid(uid), pw, buf, len, res);
+}
+SYSV static int m_getpwnam_r(const char *name, mac_passwd *pw, char *buf, size_t len, mac_passwd **res)
+{
+    return pw_copy(m_getpwnam(name), pw, buf, len, res);
+}
+
 /* Перебор пользователей: только текущий */
 static int g_pwent_pos;
 SYSV static mac_passwd *m_getpwent(void) { return g_pwent_pos++ == 0 ? m_getpwuid(501) : NULL; }
@@ -592,6 +636,7 @@ const struct shim_entry posixfs_shims[] = {
     F(_realpath, m_realpath), F(_umask, m_umask), F(_chmod, m_chmod), F(_readlink, m_readlink),
     F(_getuid, m_getuid), F(_geteuid, m_getuid), F(_getgid, m_getgid), F(_getegid, m_getgid),
     F(_getpwuid, m_getpwuid), F(_getpwnam, m_getpwnam), F(_getlogin, m_getlogin),
+    F(_getpwuid_r, m_getpwuid_r), F(_getpwnam_r, m_getpwnam_r),
     F(_getpwent, m_getpwent), F(_setpwent, m_setpwent), F(_endpwent, m_endpwent),
     { NULL, NULL }
 };

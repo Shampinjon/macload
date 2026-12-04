@@ -726,8 +726,49 @@ SYSV static int m_sysctl(const int *mib, unsigned n, void *old, size_t *oldlen, 
     return sysctl_query(name, old, oldlen);
 }
 
+/* CommonCrypto: openssl берёт отсюда случайные числа для ключей */
+SYSV static int m_CCRandomGenerateBytes(void *buf, size_t n)
+{
+    return BCryptGenRandom(NULL, buf, (ULONG)n, BCRYPT_USE_SYSTEM_PREFERRED_RNG) == 0 ? 0 : -4302;
+}
+/* syslog — системного журнала нет, сообщения не нужны */
+SYSV static void m_openlog(const char *id, int opt, int fac) { }
+SYSV static void m_syslog(int pri, const char *fmt) { }
+SYSV static void m_closelog(void) { }
+SYSV static int m_setlogmask(int m) { return 0xff; }
+SYSV static int m_mlock(const void *a, size_t n) { return 0; }
+SYSV static double m_difftime(int64_t a, int64_t b) { return (double)(a - b); }
+
+/* qsort_r в варианте BSD: compar(thunk, a, b). Сортировка слиянием. */
+static void msort(char *a, char *tmp, size_t n, size_t sz, void *thunk, void *cmp)
+{
+    if (n < 2) return;
+    size_t h = n / 2;
+    msort(a, tmp, h, sz, thunk, cmp);
+    msort(a + h * sz, tmp, n - h, sz, thunk, cmp);
+    size_t i = 0, j = h, k = 0;
+    while (i < h && j < n) {
+        if ((int)sysv_call3(cmp, thunk, a + j * sz, a + i * sz) < 0) memcpy(tmp + k++ * sz, a + j++ * sz, sz);
+        else memcpy(tmp + k++ * sz, a + i++ * sz, sz);
+    }
+    while (i < h) memcpy(tmp + k++ * sz, a + i++ * sz, sz);
+    while (j < n) memcpy(tmp + k++ * sz, a + j++ * sz, sz);
+    memcpy(a, tmp, n * sz);
+}
+SYSV static void m_qsort_r(void *base, size_t n, size_t sz, void *thunk, void *cmp)
+{
+    if (n < 2 || !sz) return;
+    char *tmp = malloc(n * sz);
+    if (!tmp) return;
+    msort(base, tmp, n, sz, thunk, cmp);
+    free(tmp);
+}
+
 #define F(sym, fn) { #sym, (void *)(fn) }
 const struct shim_entry unix_shims2[] = {
+    F(_CCRandomGenerateBytes, m_CCRandomGenerateBytes),
+    F(_openlog, m_openlog), F(_syslog, m_syslog), F(_closelog, m_closelog), F(_setlogmask, m_setlogmask),
+    F(_mlock, m_mlock), F(_munlock, m_mlock), F(_difftime, m_difftime), F(_qsort_r, m_qsort_r),
     F(_fscanf, thunk_fscanf), F(_vfscanf, m_vfscanf), F(_getdelim, m_getdelim), F(_getline, m_getline),
     F(_pread, m_pread), F(_pwrite, m_pwrite), F(_freopen, m_freopen), F(_setbuf, m_setbuf),
     F(_setbuffer, m_setbuffer), F(_setlinebuf, m_setlinebuf),
