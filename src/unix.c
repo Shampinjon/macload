@@ -74,9 +74,9 @@ SYSV static char *m___strncat_chk(char *d, const char *s, size_t n, size_t dl) {
  * быстрый путь макроса и _filbuf msvcrt согласованы.
  */
 
-SYSV static int m___swbuf(int c, FILE *f) { return fputc(c, f); }
-SYSV static int m___srget(FILE *f) { return _filbuf(f); }
-SYSV static int m_fpurge(FILE *f) { f->_cnt = 0; f->_ptr = f->_base; return 0; }
+SYSV static int m___swbuf(int c, void *f) { int r = fputc(c, mf_u(f)); mf_sync(f); return r; }
+SYSV static int m___srget(void *f) { int r = fgetc(mf_u(f)); mf_sync(f); return r; }
+SYSV static int m_fpurge(void *f) { FILE *u = mf_u(f); u->_cnt = 0; u->_ptr = u->_base; mf_sync(f); return 0; }
 
 /* ------------------------------------------------------------------ */
 /* Временные файлы                                                     */
@@ -477,20 +477,25 @@ int impl_fscanf(uint64_t *regs, uint8_t *ovf)
 {
     sysv_va va = { 2 * 8, 48, ovf, (uint8_t *)regs };
     char line[4096];
-    if (!fgets(line, sizeof line, (FILE *)regs[0])) return -1;
+    char *g = fgets(line, sizeof line, mf_u((void *)regs[0]));
+    mf_sync((void *)regs[0]);
+    if (!g) return -1;
     return mac_vsscanf(line, (const char *)regs[1], &va);
 }
 int thunk_fscanf(void);
-SYSV static int m_vfscanf(FILE *f, const char *fmt, sysv_va *ap)
+SYSV static int m_vfscanf(void *f, const char *fmt, sysv_va *ap)
 {
     char line[4096];
-    if (!fgets(line, sizeof line, f)) return -1;
+    char *g = fgets(line, sizeof line, mf_u(f));
+    mf_sync(f);
+    if (!g) return -1;
     return mac_vsscanf(line, fmt, ap);
 }
 
-SYSV static long long m_getdelim(char **line, size_t *cap, int delim, FILE *f)
+SYSV static long long m_getdelim(char **line, size_t *cap, int delim, void *mf)
 {
     if (!line || !cap) { SET_ERRNO(22); return -1; }
+    FILE *f = mf_u(mf);
     size_t n = 0;
     int c;
     while ((c = fgetc(f)) != EOF) {
@@ -504,11 +509,12 @@ SYSV static long long m_getdelim(char **line, size_t *cap, int delim, FILE *f)
         (*line)[n++] = (char)c;
         if (c == delim) break;
     }
+    mf_sync(mf);
     if (!n) return -1;
     (*line)[n] = 0;
     return (long long)n;
 }
-SYSV static long long m_getline(char **line, size_t *cap, FILE *f) { return m_getdelim(line, cap, '\n', f); }
+SYSV static long long m_getline(char **line, size_t *cap, void *f) { return m_getdelim(line, cap, '\n', f); }
 
 SYSV static long long m_pread(int fd, void *buf, size_t n, long long off)
 {
@@ -529,9 +535,10 @@ SYSV static long long m_pwrite(int fd, const void *buf, size_t n, long long off)
     return r;
 }
 
-SYSV static FILE *m_freopen(const char *path, const char *mode, FILE *f)
+SYSV static void *m_freopen(const char *path, const char *mode, void *mf)
 {
-    if (!path) return f;
+    if (!path) return mf;
+    FILE *f = mf_u(mf);
     wchar_t *w = path_to_win(path), *wm = u8_to_w(mode);
     size_t l = wcslen(wm);
     wchar_t m2[16];
@@ -539,15 +546,16 @@ SYSV static FILE *m_freopen(const char *path, const char *mode, FILE *f)
     (void)l;
     FILE *r = _wfreopen(w, m2, f);
     free(w); free(wm);
-    if (!r) SET_ERRNO(2);
-    return r;
+    if (!r) { SET_ERRNO(2); return NULL; }
+    mf_set_cookie(mf, r);
+    return mf;
 }
-SYSV static void m_setbuf(FILE *f, char *buf) { setvbuf(f, buf, buf ? _IOFBF : _IONBF, 1024); }
-SYSV static void m_setbuffer(FILE *f, char *buf, int size) { setvbuf(f, buf, buf ? _IOFBF : _IONBF, size); }
-SYSV static int m_setlinebuf(FILE *f) { return setvbuf(f, NULL, _IOLBF, 1024); }
-SYSV static void m_flockfile(FILE *f) { _lock_file(f); }
-SYSV static void m_funlockfile(FILE *f) { _unlock_file(f); }
-SYSV static int m_ftrylockfile(FILE *f) { _lock_file(f); return 0; }
+SYSV static void m_setbuf(void *f, char *buf) { setvbuf(mf_u(f), buf, buf ? _IOFBF : _IONBF, 1024); }
+SYSV static void m_setbuffer(void *f, char *buf, int size) { setvbuf(mf_u(f), buf, buf ? _IOFBF : _IONBF, size); }
+SYSV static int m_setlinebuf(void *f) { return setvbuf(mf_u(f), NULL, _IOLBF, 1024); }
+SYSV static void m_flockfile(void *f) { _lock_file(mf_u(f)); }
+SYSV static void m_funlockfile(void *f) { _unlock_file(mf_u(f)); }
+SYSV static int m_ftrylockfile(void *f) { _lock_file(mf_u(f)); return 0; }
 SYSV static int m_getpagesize(void) { return 4096; }
 SYSV static int m_pthread_setcancelstate(int st, int *old) { if (old) *old = 0; return 0; }
 SYSV static int m_pthread_setcanceltype(int t, int *old) { if (old) *old = 0; return 0; }

@@ -717,7 +717,7 @@ SYSV static long long m_pathconf(const char *path, int name)
     }
 }
 
-SYSV static FILE *m_fdopen(int fd, const char *mode)
+SYSV static void *m_fdopen(int fd, const char *mode)
 {
     char m[16];
     size_t l = strlen(mode);
@@ -725,8 +725,8 @@ SYSV static FILE *m_fdopen(int fd, const char *mode)
     memcpy(m, mode, l); m[l] = 0;
     if (!strchr(m, 'b')) strcat(m, "b");
     FILE *f = _fdopen(fd, m);
-    if (!f) SET_ERRNO(9);
-    return f;
+    if (!f) { SET_ERRNO(9); return NULL; }
+    return mf_wrap(f, mode);
 }
 
 /* ------------------------------------------------------------------ */

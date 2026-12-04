@@ -79,7 +79,7 @@ SYSV static int *m___error(void) { return &mac_errno; }
 /* Данные                                                              */
 /* ------------------------------------------------------------------ */
 
-static FILE *mac_stdinp, *mac_stdoutp, *mac_stderrp;   /* FILE* наружу — нативные */
+static void *mac_stdinp, *mac_stdoutp, *mac_stderrp;   /* FILE Apple (macfile.c) */
 static uint64_t mac_stack_chk_guard;
 
 SYSV static void m___stack_chk_fail(void)
@@ -340,7 +340,7 @@ SYSV static void *m_bsearch(const void *key, const void *base, size_t n, size_t 
 /* stdio                                                               */
 /* ------------------------------------------------------------------ */
 
-SYSV static FILE *m_fopen(const char *path, const char *mode)
+SYSV static void *m_fopen(const char *path, const char *mode)
 {
     /* на macOS нет «текстового режима»: всегда открываем бинарно */
     char m[16];
@@ -351,29 +351,40 @@ SYSV static FILE *m_fopen(const char *path, const char *mode)
     wchar_t *wp = path_to_win(path), *wm = u8_to_w(m);
     FILE *f = _wfopen(wp, wm);
     if (!f) set_err();
+    else fd_noinherit(_fileno(f));
     free(wp); free(wm);
-    return f;
+    return mf_wrap(f, mode);
 }
 
-SYSV static int    m_fclose(FILE *f) { return fclose(f); }
-SYSV static int    m_fflush(FILE *f) { return fflush(f); }
-SYSV static int    m_fputs(const char *s, FILE *f) { return fputs(s, f); }
+/* Все функции ниже получают FILE Apple (macfile.c); U(f) — поток msvcrt внутри */
+#define U(f) mf_u(f)
+#define SYNC_RET(T, expr) do { T r_ = (expr); mf_sync(f); return r_; } while (0)
+SYSV static int    m_fclose(void *f)
+{
+    FILE *u = U(f);
+    if (!u) { mac_errno = 9; return -1; }
+    int r = fclose(u);
+    mf_release(f);
+    return r;
+}
+SYSV static int    m_fflush(void *f) { if (!f) return fflush(NULL); SYNC_RET(int, fflush(U(f))); }
+SYSV static int    m_fputs(const char *s, void *f) { SYNC_RET(int, fputs(s, U(f))); }
 SYSV static int    m_puts(const char *s) { return puts(s); }
-SYSV static int    m_fputc(int c, FILE *f) { return fputc(c, f); }
+SYSV static int    m_fputc(int c, void *f) { SYNC_RET(int, fputc(c, U(f))); }
 SYSV static int    m_putchar(int c) { return putchar(c); }
-SYSV static int    m_fgetc(FILE *f) { return fgetc(f); }
+SYSV static int    m_fgetc(void *f) { SYNC_RET(int, fgetc(U(f))); }
 SYSV static int    m_getchar(void) { return getchar(); }
-SYSV static int    m_ungetc(int c, FILE *f) { return ungetc(c, f); }
-SYSV static char  *m_fgets(char *s, int n, FILE *f) { return fgets(s, n, f); }
-SYSV static size_t m_fwrite(const void *p, size_t a, size_t b, FILE *f) { return fwrite(p, a, b, f); }
-SYSV static size_t m_fread(void *p, size_t a, size_t b, FILE *f) { return fread(p, a, b, f); }
-SYSV static int    m_feof(FILE *f) { return feof(f); }
-SYSV static int    m_ferror(FILE *f) { return ferror(f); }
-SYSV static void   m_clearerr(FILE *f) { clearerr(f); }
-SYSV static int    m_fileno(FILE *f) { return _fileno(f); }
-SYSV static int    m_fseek(FILE *f, long long off, int wh) { return _fseeki64(f, off, wh); }  /* long! */
-SYSV static long long m_ftell(FILE *f) { return _ftelli64(f); }
-SYSV static void   m_rewind(FILE *f) { rewind(f); }
+SYSV static int    m_ungetc(int c, void *f) { SYNC_RET(int, ungetc(c, U(f))); }
+SYSV static char  *m_fgets(char *s, int n, void *f) { SYNC_RET(char *, fgets(s, n, U(f))); }
+SYSV static size_t m_fwrite(const void *p, size_t a, size_t b, void *f) { SYNC_RET(size_t, fwrite(p, a, b, U(f))); }
+SYSV static size_t m_fread(void *p, size_t a, size_t b, void *f) { SYNC_RET(size_t, fread(p, a, b, U(f))); }
+SYSV static int    m_feof(void *f) { return feof(U(f)); }
+SYSV static int    m_ferror(void *f) { return ferror(U(f)); }
+SYSV static void   m_clearerr(void *f) { clearerr(U(f)); mf_sync(f); }
+SYSV static int    m_fileno(void *f) { return _fileno(U(f)); }
+SYSV static int    m_fseek(void *f, long long off, int wh) { SYNC_RET(int, _fseeki64(U(f), off, wh)); }  /* long! */
+SYSV static long long m_ftell(void *f) { return _ftelli64(U(f)); }
+SYSV static void   m_rewind(void *f) { rewind(U(f)); mf_sync(f); }
 SYSV static int    m_remove(const char *p) { wchar_t *w = path_to_win(p); int r = _wremove(w); if (r) set_err(); free(w); return r; }
 SYSV static int    m_rename(const char *a, const char *b)
 {
@@ -385,10 +396,10 @@ SYSV static int    m_rename(const char *a, const char *b)
     mac_errno = GetLastError() == ERROR_ACCESS_DENIED ? 13 : 2;
     return -1;
 }
-SYSV static int m_setvbuf(FILE *f, char *buf, int mode, size_t sz)
+SYSV static int m_setvbuf(void *f, char *buf, int mode, size_t sz)
 {
     int w = mode == 0 ? _IOFBF : mode == 1 ? _IOLBF : _IONBF;   /* константы разные! */
-    return setvbuf(f, buf, w, sz);
+    return setvbuf(U(f), buf, w, sz);
 }
 
 SYSV static void m_perror(const char *s)
@@ -462,7 +473,9 @@ int impl_fprintf(uint64_t *regs, uint8_t *ovf)
 {
     VA_AT(2); size_t n;
     char *s = mac_vformat((const char *)regs[1], &va, &n);
-    return out_file((FILE *)regs[0], s, n);
+    int r = out_file(mf_u((void *)regs[0]), s, n);
+    mf_sync((void *)regs[0]);
+    return r;
 }
 int impl_dprintf(uint64_t *regs, uint8_t *ovf)
 {
@@ -517,10 +530,12 @@ SYSV static int m_vprintf(const char *fmt, sysv_va *ap)
     size_t n; char *s = mac_vformat(fmt, ap, &n);
     return out_file(stdout, s, n);
 }
-SYSV static int m_vfprintf(FILE *f, const char *fmt, sysv_va *ap)
+SYSV static int m_vfprintf(void *f, const char *fmt, sysv_va *ap)
 {
     size_t n; char *s = mac_vformat(fmt, ap, &n);
-    return out_file(f, s, n);
+    int r = out_file(mf_u(f), s, n);
+    mf_sync(f);
+    return r;
 }
 SYSV static int m_vsprintf(char *buf, const char *fmt, sysv_va *ap)
 {
@@ -881,9 +896,9 @@ void libsys_init(void)
     _setmode(_fileno(stdin), _O_BINARY);
     _setmode(_fileno(stdout), _O_BINARY);
     _setmode(_fileno(stderr), _O_BINARY);
-    mac_stdinp = stdin;
-    mac_stdoutp = stdout;
-    mac_stderrp = stderr;
+    mac_stdinp = mf_std(0);
+    mac_stdoutp = mf_std(1);
+    mac_stderrp = mf_std(2);
 
     LARGE_INTEGER t;
     QueryPerformanceCounter(&t);

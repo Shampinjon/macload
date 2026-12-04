@@ -210,6 +210,15 @@ void *sig_event(void);
 extern const struct shim_entry tty_shims[], unix_shims[], unix_shims2[], wchar_shims[], regex_shims[], iconv_shims[];
 void  tty_init(void);
 
+/* macfile.c — FILE с раскладкой Apple; mf_u — настоящий поток msvcrt внутри */
+#include <stdio.h>
+FILE *mf_u(void *mf);
+void  mf_sync(void *mf);
+void *mf_wrap(FILE *u, const char *mode);
+void  mf_release(void *mf);
+void  mf_set_cookie(void *mf, FILE *u);
+void *mf_std(int i);
+
 /* atfuncs.c — дескрипторы каталогов, *at-функции */
 extern const struct shim_entry at_shims[];
 int   dirfd_open_w(const wchar_t *w);

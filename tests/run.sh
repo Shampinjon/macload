@@ -20,7 +20,7 @@ run_mac() {  # $1=macho, остальные — аргументы macload
 
 for src in tests/*.c; do
     t=$(basename "$src" .c)
-    case $t in crash|missing|chkstk|paths|process) continue;; esac
+    case $t in crash|missing|chkstk|paths|process|macfile) continue;; esac
     gcc -O1 -w -pthread -o "$W/$t.native" "$src" -lm || { bad "$t: нативная сборка"; continue; }
     exp=$(cd "$W" && MACLOAD_TEST=привет ./"$t.native" a "b c" "в"); expc=$?
     for v in "$t.macho" "$t.chained.macho"; do
@@ -43,6 +43,17 @@ for v in process.macho process.chained.macho; do
         if [ "$got" == "$exp" ] && [ $gotc == $expc ]; then ok "$v ${flags:-   }"
         else bad "$v ${flags:-   } (код $gotc)"; diff <(echo "$exp") <(echo "$got") | head -10; cat "$W/err"; fi
     done
+done
+
+# FILE с раскладкой Apple (у Linux своя раскладка — сравниваем с ожидаемым)
+exp_mf="fileno через поле: stdin 0, stdout 1, stderr 2
+после записи: ошибка 0, eof 0, буфер не виден: 1
+прочитано макросом getc: abc
+после конца: eof по полю 1, feof() 1
+после clearerr: eof по полю 0"
+for v in macfile.macho macfile.chained.macho; do
+    out=$(run_mac "$B/tests/$v"); c=$?
+    [ "$out" == "$exp_mf" ] && [ $c == 0 ] && ok "$v" || { bad "$v (код $c)"; diff <(echo "$exp_mf") <(echo "$out"); cat "$W/err"; }
 done
 
 # Падение: должен быть понятный отчёт с символом и код 128+SIGSEGV

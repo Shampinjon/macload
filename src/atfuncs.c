@@ -227,8 +227,8 @@ SYSV static void m_setprogname(const char *n)
     snprintf(g_progname, sizeof g_progname, "%s", s ? s + 1 : n);
 }
 
-SYSV static int m_putc_unlocked(int c, FILE *f) { return fputc(c, f); }
-SYSV static int m_getc_unlocked(FILE *f) { return fgetc(f); }
+SYSV static int m_putc_unlocked(int c, void *f) { int r = fputc(c, mf_u(f)); mf_sync(f); return r; }
+SYSV static int m_getc_unlocked(void *f) { int r = fgetc(mf_u(f)); mf_sync(f); return r; }
 SYSV static int m_putchar_unlocked(int c) { return fputc(c, stdout); }
 SYSV static int m_getchar_unlocked(void) { return fgetc(stdin); }
 
