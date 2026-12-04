@@ -171,6 +171,11 @@ out=$(cd "$W" && printf 'alpine\nalpine\nalpine\n' | wine "$OLDPWD/$B/vdk.exe" s
 out=$(cd "$W" && printf 'нов1\n' | wine "$OLDPWD/$B/vdk.exe" sudo -S -k uidtest 2>&1); c=$?
 echo "$out" | grep -q "uid=0" && ok "новый пароль подходит" || bad "новый пароль: '$out' код $c"
 rm -f "$W/root/usr/local/etc/macload-sudo"
+# метка пароля общая для окна (MACLOAD_SESSION), а не для родителя: подоболочки скриптов не переспрашивают
+out=$(cd "$W" && printf 'alpine\n' | MACLOAD_SESSION=4242 wine "$OLDPWD/$B/vdk.exe" sudo -S uidtest 2>&1)
+out2=$(cd "$W" && MACLOAD_SESSION=4242 wine "$OLDPWD/$B/vdk.exe" sudo -n uidtest 2>&1 </dev/null)
+echo "$out2" | grep -q "uid=0" && ok "sudo: пароль помнится на всё окно" || bad "метка окна: '$out2'"
+(cd "$W" && MACLOAD_SESSION=4242 wine "$OLDPWD/$B/vdk.exe" sudo -K >/dev/null 2>&1 </dev/null)
 
 # команды vdk: version, help, info, старые ключи; обёртка /usr/bin/vdk
 V=$(cat VERSION)

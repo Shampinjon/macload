@@ -332,7 +332,12 @@ int main(void)
                         "  Укажите в MACLOAD_ROOT отдельную папку, например C:\\macload-root.\n", r);
         return 1;
     }
-    if (!GetEnvironmentVariableW(L"MACLOAD_CHILD", NULL, 0)) { install_sudo(); install_vdk_wrapper(); }   /* верхний запуск */
+    if (!GetEnvironmentVariableW(L"MACLOAD_CHILD", NULL, 0)) {
+        install_sudo(); install_vdk_wrapper();   /* верхний запуск */
+        wchar_t sid[16];                          /* «окно»: общая метка пароля sudo для всех подоболочек */
+        swprintf(sid, 16, L"%lu", (unsigned long)GetCurrentProcessId());
+        if (!GetEnvironmentVariableW(L"MACLOAD_SESSION", NULL, 0)) SetEnvironmentVariableW(L"MACLOAD_SESSION", sid);
+    }
     if (argc >= 2 && (!strcmp(argv[1], "install") || !strcmp(argv[1], "--brew"))) {
         if (argc < 3) { fprintf(stderr, "vdk: укажите пакет: vdk install git\n"); return 2; }
         return brew_install(argv[2]);

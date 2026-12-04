@@ -35,7 +35,10 @@ static void usage(void)
 
 static void stamp_path(char *buf, size_t n)
 {
-    snprintf(buf, n, "/tmp/.macload-sudo-%d", (int)getppid());
+    /* метка на всё окно vdk (подоболочки и скрипты), а не на родителя: у $(...) он каждый раз новый */
+    const char *sid = getenv("MACLOAD_SESSION");
+    if (sid && *sid && strlen(sid) < 16) snprintf(buf, n, "/tmp/.macload-sudo-%s", sid);
+    else snprintf(buf, n, "/tmp/.macload-sudo-%d", (int)getppid());
 }
 
 static int stamp_valid(void)
