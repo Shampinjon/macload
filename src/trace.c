@@ -141,7 +141,7 @@ static int is_code(void *a)
 
 void *trace_wrap(const char *sym, void *target)
 {
-    if (!g_trace || !target || !is_code(target)) return target;
+    if (!g_trace || !target || strstr(sym, "chkstk") || strstr(sym, "tlv_") || !is_code(target)) return target;   /* chkstk: все регистры сохраняет */
     unsigned h = (unsigned)(((uintptr_t)target >> 4) * 2654435761u) & (TR_MAX * 2 - 1);
     while (g_hash[h].target) {
         if (g_hash[h].target == target) return g_stubs + 32 * g_hash[h].idx;

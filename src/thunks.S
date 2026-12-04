@@ -326,18 +326,41 @@ trace_common:
     .globl  trace_ret
     .p2align 4
 trace_ret:
+    subq    $8, %rsp                /* место под настоящий адрес возврата */
     pushq   %rax
     pushq   %rdx
-    subq    $64, %rsp
+    pushq   %rcx
+    pushq   %rsi
+    pushq   %rdi
+    pushq   %r8
+    pushq   %r9
+    pushq   %r10
+    pushq   %r11
+    subq    $128, %rsp
     movdqu  %xmm0, 32(%rsp)
     movdqu  %xmm1, 48(%rsp)
+    movdqu  %xmm2, 64(%rsp)
+    movdqu  %xmm3, 80(%rsp)
+    movdqu  %xmm4, 96(%rsp)
+    movdqu  %xmm5, 112(%rsp)
     movq    %rax, %rcx
-    leaq    80(%rsp), %rdx
+    leaq    208(%rsp), %rdx
     callq   trace_leave
-    movq    %rax, %r10
+    movq    %rax, 200(%rsp)
     movdqu  32(%rsp), %xmm0
     movdqu  48(%rsp), %xmm1
-    addq    $64, %rsp
+    movdqu  64(%rsp), %xmm2
+    movdqu  80(%rsp), %xmm3
+    movdqu  96(%rsp), %xmm4
+    movdqu  112(%rsp), %xmm5
+    addq    $128, %rsp
+    popq    %r11
+    popq    %r10
+    popq    %r9
+    popq    %r8
+    popq    %rdi
+    popq    %rsi
+    popq    %rcx
     popq    %rdx
     popq    %rax
-    jmpq    *%r10
+    ret
