@@ -123,15 +123,17 @@ static int select_slice(macho_image *img)
     return -1;
 }
 
-/* Путь к программе приходит из командной строки Windows — пробуем его как есть,
- * а если такого файла нет и путь вида /opt/local/bin/x — через отображение путей macOS. */
+/* Путь вида /usr/bin/x — сначала в песочнице (иначе он попал бы в C:\usr\bin,
+ * а под Wine — в настоящий /usr/bin Linux); если там нет — как есть из
+ * командной строки Windows. */
 int macho_parse(macho_image *img, const char *path)
 {
-    wchar_t *wpath = u8_to_w(path);
-    if (GetFileAttributesW(wpath) == INVALID_FILE_ATTRIBUTES && path[0] == '/') {
-        free(wpath);
+    wchar_t *wpath = NULL;
+    if (path[0] == '/') {
         wpath = path_to_win(path);
+        if (GetFileAttributesW(wpath) == INVALID_FILE_ATTRIBUTES) { free(wpath); wpath = NULL; }
     }
+    if (!wpath) wpath = u8_to_w(path);
     int r = macho_parse_w(img, wpath);
     free(wpath);
     return r;

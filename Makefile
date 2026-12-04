@@ -13,10 +13,10 @@ MACLDFLAGS = -arch x86_64 -platform_version macos 11.0 11.0 -L build -lSystem
 B = build
 CSRC = src/main.c src/loader.c src/libsystem.c src/pthread.c src/libc_extra.c src/posixfs.c src/dyld.c \
        src/process.c src/vmem.c src/signals.c src/tty.c src/unix.c src/wchar.c src/regex.c \
-       src/iconv.c src/sock.c src/atfuncs.c src/macfile.c src/trace.c src/brew.c src/update.c src/mac_printf.c
+       src/iconv.c src/sock.c src/atfuncs.c src/macfile.c src/getopt.c src/trace.c src/brew.c src/update.c src/mac_printf.c
 SRC = $(CSRC) src/thunks.S
 OBJCOPY ?= x86_64-w64-mingw32-objcopy
-OBJS = $(patsubst src/%.c,$(B)/obj/%.o,$(CSRC)) $(B)/obj/thunks.o
+OBJS = $(patsubst src/%.c,$(B)/obj/%.o,$(CSRC)) $(B)/obj/thunks.o $(B)/obj/sudo_bin.o
 TESTS = $(basename $(notdir $(wildcard tests/*.c)))
 
 all: $(B)/macload.exe tests
@@ -32,11 +32,20 @@ $(B)/obj/thunks.o: src/thunks.S | $(B)/obj
 $(B)/obj:
 	mkdir -p $@
 
+# sudo песочницы — программа macOS, встроенная в macload.exe (ставится в /usr/bin/sudo)
+$(B)/sudo.macho: tools/sudo.c $(wildcard sdk/include/*.h) $(B)/libSystem.tbd
+	$(MACCC) $(MACFLAGS) -c tools/sudo.c -o $(B)/sudo.o
+	$(MACLD) $(MACLDFLAGS) -o $@ $(B)/sudo.o
+$(B)/sudo_bin.c: $(B)/sudo.macho tools/bin2c.sh
+	tools/bin2c.sh $< sudo_macho > $@
+$(B)/obj/sudo_bin.o: $(B)/sudo_bin.c | $(B)/obj
+	$(WINCC) -c -o $@ $<
+
 $(B)/macload.exe: $(OBJS) | $(B)
 	$(WINCC) -o $@ $(OBJS) $(WINLIBS) -Wl,--disable-dynamicbase,--disable-high-entropy-va
 
 TBD_SRC = src/libsystem.c src/pthread.c src/libc_extra.c src/posixfs.c src/dyld.c src/process.c \
-          src/signals.c src/tty.c src/unix.c src/wchar.c src/regex.c src/iconv.c src/sock.c src/atfuncs.c
+          src/signals.c src/tty.c src/unix.c src/wchar.c src/regex.c src/iconv.c src/sock.c src/atfuncs.c src/getopt.c
 $(B)/libSystem.tbd: $(TBD_SRC) tools/gen_tbd.sh | $(B)
 	tools/gen_tbd.sh "$(TBD_SRC)" _swapon > $@
 

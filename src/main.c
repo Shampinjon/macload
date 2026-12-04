@@ -210,6 +210,44 @@ static void usage(void)
     exit(2);
 }
 
+
+/* sudo песочницы (tools/sudo.c, встроен в .exe): поставить в /usr/bin/sudo,
+ * если его нет или он устарел. /usr защищён от программ — rm его не сотрёт. */
+extern const unsigned char sudo_macho[];
+extern const unsigned sudo_macho_len;
+static void install_sudo(void)
+{
+    const wchar_t *root = posixfs_root();
+    if (!root) return;
+    wchar_t path[MAX_PATH * 2];
+    _snwprintf(path, MAX_PATH * 2, L"%ls\\usr", root);
+    CreateDirectoryW(root, NULL);
+    CreateDirectoryW(path, NULL);
+    wcscat(path, L"\\bin");
+    CreateDirectoryW(path, NULL);
+    wcscat(path, L"\\sudo");
+    HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    if (h != INVALID_HANDLE_VALUE) {
+        int same = 0;
+        LARGE_INTEGER sz;
+        if (GetFileSizeEx(h, &sz) && sz.QuadPart == sudo_macho_len) {
+            unsigned char *b = malloc(sudo_macho_len);
+            DWORD got = 0;
+            same = b && ReadFile(h, b, sudo_macho_len, &got, NULL) && got == sudo_macho_len &&
+                   !memcmp(b, sudo_macho, sudo_macho_len);
+            free(b);
+        }
+        CloseHandle(h);
+        if (same) return;
+        SetFileAttributesW(path, FILE_ATTRIBUTE_NORMAL);
+    }
+    h = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return;
+    DWORD w;
+    WriteFile(h, sudo_macho, sudo_macho_len, &w, NULL);
+    CloseHandle(h);
+}
+
 int main(void)
 {
     int argc;
@@ -243,6 +281,7 @@ int main(void)
                         "  Укажите в MACLOAD_ROOT отдельную папку, например C:\\macload-root.\n", r);
         return 1;
     }
+    if (!GetEnvironmentVariableW(L"MACLOAD_CHILD", NULL, 0)) install_sudo();   /* верхний запуск */
     if (argc >= 3 && !strcmp(argv[1], "--brew")) return brew_install(argv[2]);
     if (argc >= 2 && !strcmp(argv[1], "--setup")) return brew_setup();
 

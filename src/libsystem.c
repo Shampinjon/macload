@@ -387,13 +387,39 @@ SYSV static int    m_fileno(void *f) { return _fileno(U(f)); }
 SYSV static int    m_fseek(void *f, long long off, int wh) { SYNC_RET(int, _fseeki64(U(f), off, wh)); }  /* long! */
 SYSV static long long m_ftell(void *f) { return _ftelli64(U(f)); }
 SYSV static void   m_rewind(void *f) { rewind(U(f)); mf_sync(f); }
-SYSV static int    m_remove(const char *p) { wchar_t *w = path_to_win(p); if (!fs_may_modify(w, 0)) { free(w); return -1; } int r = _wremove(w); if (r) set_err(); free(w); return r; }
+static int unlink_w(const wchar_t *w);
+SYSV static int    m_remove(const char *p)
+{
+    /* remove: файл — как unlink, пустая папка — как rmdir */
+    wchar_t *w = path_to_win(p);
+    if (!fs_may_modify(w, 0)) { free(w); return -1; }
+    DWORD a = GetFileAttributesW(w);
+    int r;
+    if (a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY)) {
+        r = RemoveDirectoryW(w) ? 0 : -1;
+        if (r) libsys_set_errno_from_win32(GetLastError());
+    } else {
+        r = unlink_w(w);
+        if (r) set_err();
+    }
+    free(w);
+    return r;
+}
 SYSV static int    m_rename(const char *a, const char *b)
 {
     /* POSIX rename заменяет существующий файл, Windows — нет */
     wchar_t *wa = path_to_win(a), *wb = path_to_win(b);
     if (!fs_may_modify(wa, 0) || !fs_may_modify(wb, 0)) { free(wa); free(wb); return -1; }
     BOOL ok = MoveFileExW(wa, wb, MOVEFILE_REPLACE_EXISTING);
+    if (!ok && GetLastError() == ERROR_ACCESS_DENIED) {
+        /* заменяемый файл «только для чтения»: POSIX это не мешает */
+        DWORD at = GetFileAttributesW(wb);
+        if (at != INVALID_FILE_ATTRIBUTES && (at & FILE_ATTRIBUTE_READONLY) && !(at & FILE_ATTRIBUTE_DIRECTORY) &&
+            SetFileAttributesW(wb, at & ~FILE_ATTRIBUTE_READONLY)) {
+            ok = MoveFileExW(wa, wb, MOVEFILE_REPLACE_EXISTING);
+            if (!ok) { DWORD e = GetLastError(); SetFileAttributesW(wb, at); SetLastError(e); }
+        }
+    }
     free(wa); free(wb);
     if (ok) return 0;
     mac_errno = GetLastError() == ERROR_ACCESS_DENIED ? 13 : 2;
@@ -659,7 +685,22 @@ SYSV static int  m_close(int fd)
     return r;
 }
 SYSV static long long m_lseek(int fd, long long off, int wh) { long long r = _lseeki64(fd, off, wh); if (r < 0) set_err(); return r; }
-SYSV static int  m_unlink(const char *p) { wchar_t *w = path_to_win(p); if (!fs_may_modify(w, 0)) { free(w); return -1; } int r = _wunlink(w); if (r < 0) set_err(); free(w); return r; }
+/* На Mac удалить можно и файл без права записи (важны права папки), а Windows
+ * не даёт удалить файл с атрибутом «только чтение»: снимаем его и пробуем снова */
+static int unlink_w(const wchar_t *w)
+{
+    int r = _wunlink(w);
+    if (r < 0 && errno == EACCES) {
+        DWORD a = GetFileAttributesW(w);
+        if (a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_READONLY) && !(a & FILE_ATTRIBUTE_DIRECTORY) &&
+            SetFileAttributesW(w, a & ~FILE_ATTRIBUTE_READONLY)) {
+            r = _wunlink(w);
+            if (r < 0) { int e = errno; SetFileAttributesW(w, a); errno = e; }
+        }
+    }
+    return r;
+}
+SYSV static int  m_unlink(const char *p) { wchar_t *w = path_to_win(p); if (!fs_may_modify(w, 0)) { free(w); return -1; } int r = unlink_w(w); if (r < 0) set_err(); free(w); return r; }
 int path_looks_executable(const wchar_t *w);
 SYSV static int  m_access(const char *p, int m)
 {
@@ -868,7 +909,7 @@ static void *shim_lookup_exact(const char *name)
     for (const struct shim_entry *e = posixfs_shims; e->name; e++)
         if (!strcmp(e->name, name)) return e->addr;
     const struct shim_entry *const more[] = {
-        sock_shims, at_shims, process_shims, signal_shims, tty_shims, unix_shims, unix_shims2, wchar_shims, regex_shims, iconv_shims
+        sock_shims, at_shims, process_shims, signal_shims, tty_shims, unix_shims, unix_shims2, wchar_shims, regex_shims, iconv_shims, getopt_shims
     };
     for (size_t t = 0; t < sizeof more / sizeof more[0]; t++)
         for (const struct shim_entry *e = more[t]; e->name; e++)

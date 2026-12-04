@@ -549,8 +549,20 @@ static void fill_users(void)
     g_root_pw = (mac_passwd){ rootname, star, 0, 0, 0, empty, rootname, rootdir, shell, 0 };
 }
 
-SYSV static unsigned m_getuid(void) { return 501; }
-SYSV static unsigned m_getgid(void) { return 20; }
+/* Обычно программы работают как uid 501. Команда, запущенная через sudo
+ * (MACLOAD_UID=0 в окружении), видит себя root — и её потомки тоже. */
+static int is_root(void)
+{
+    static int v = -1;
+    if (v < 0) {
+        wchar_t b[8];
+        DWORD n = GetEnvironmentVariableW(L"MACLOAD_UID", b, 8);
+        v = n == 1 && b[0] == L'0';
+    }
+    return v;
+}
+SYSV static unsigned m_getuid(void) { return is_root() ? 0 : 501; }
+SYSV static unsigned m_getgid(void) { return is_root() ? 0 : 20; }
 SYSV static mac_passwd *m_getpwuid(unsigned uid)
 {
     fill_users();

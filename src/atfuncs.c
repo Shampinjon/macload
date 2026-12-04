@@ -222,6 +222,7 @@ SYSV static const char *m_getprogname(void)
     }
     return g_progname;
 }
+const char *libsys_progname(void) { return m_getprogname(); }
 SYSV static void m_setprogname(const char *n)
 {
     const char *s = strrchr(n, '/');

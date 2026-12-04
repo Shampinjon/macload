@@ -241,6 +241,7 @@ void  dirfd_dup(int from, int to);
 
 /* sock.c — сокеты поверх Winsock */
 extern const struct shim_entry sock_shims[];
+extern const struct shim_entry getopt_shims[];
 void  sock_init(void);
 int   sock_is(int fd);
 void  sock_dup(int from, int to);

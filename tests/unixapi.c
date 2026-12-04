@@ -23,6 +23,7 @@
 #include <sys/select.h>
 #include <sys/resource.h>
 #include <sys/wait.h>
+#include <sys/stat.h>
 
 static volatile int got_usr1, got_term, got_alarm, got_chld;
 static void on_usr1(int s) { got_usr1++; }
@@ -282,6 +283,23 @@ static void nonblock_pipe(void)
     close(p[0]);
 }
 
+/* Файлы без права записи удаляются и заменяются, как в POSIX (git так делает с пакетами) */
+static void readonly_files(void)
+{
+    int fd = open("ro_a.txt", O_WRONLY | O_CREAT | O_TRUNC, 0444);
+    write(fd, "a", 1);
+    close(fd);
+    fd = open("ro_b.txt", O_WRONLY | O_CREAT | O_TRUNC, 0444);
+    write(fd, "b", 1);
+    close(fd);
+    printf("rename поверх 0444: %d, ", rename("ro_a.txt", "ro_b.txt"));
+    printf("unlink 0444: %d, ", unlink("ro_b.txt"));
+    mkdir("ro_dir", 0755);
+    int rr = remove("ro_dir");
+    printf("remove пустой папки: %d, осталось: %d\n", rr,
+           access("ro_a.txt", F_OK) == 0 || access("ro_b.txt", F_OK) == 0 || access("ro_dir", F_OK) == 0);
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IOFBF, 0);
@@ -302,6 +320,7 @@ int main(void)
     trees();
     memory_and_files();
     nonblock_pipe();
+    readonly_files();
     printf("готово\n");
     return 0;
 }

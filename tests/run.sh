@@ -20,7 +20,7 @@ run_mac() {  # $1=macho, остальные — аргументы macload
 
 for src in tests/*.c; do
     t=$(basename "$src" .c)
-    case $t in crash|missing|chkstk|paths|process|macfile) continue;; esac
+    case $t in crash|missing|chkstk|paths|process|macfile|getopt|uid) continue;; esac
     gcc -O1 -w -pthread -o "$W/$t.native" "$src" -lm || { bad "$t: нативная сборка"; continue; }
     exp=$(cd "$W" && MACLOAD_TEST=привет ./"$t.native" a "b c" "в"); expc=$?
     for v in "$t.macho" "$t.chained.macho"; do
@@ -136,6 +136,33 @@ done
 mkdir -p "$W/nolib" && cp "$B/tests/dyltest.macho" "$W/nolib/"
 (cd "$W" && wine "$OLDPWD/$B/macload.exe" "$W/nolib/dyltest.macho") >/dev/null 2>"$W/err"; c=$?
 grep -q "Library not loaded: @rpath/libmid.dylib" "$W/err" && [ $c == 1 ] && ok "нет библиотеки: $(head -1 "$W/err" | cut -c1-60)" || { bad "нет библиотеки (код $c)"; cat "$W/err"; }
+
+# getopt / getopt_long: поведение BSD (macOS)
+exp_getopt="короткие: [a] [b=val] [c=file] | optind 5, остаток: x -a
+склейка и --: [a] [b=-bz] | optind 4, остаток: -a
+ошибки: [?] [?] | optind 3, остаток:
+ошибки с ':': [?] [:] | optind 3, остаток:
+одиночный -: | optind 1, остаток: - -a
+длинные: [0 ] [111 =out] [67 ] [67 =auto] [111 =o2] [110 =3] [63 ] [63 ] | flag 7, optind 12, остаток: file1 file2 -z
+long_only: [0 ] [111 =f] | flag 7"
+for v in getopt.macho getopt.chained.macho; do
+    out=$(run_mac "$B/tests/$v"); c=$?
+    [ "$out" == "$exp_getopt" ] && [ $c == 0 ] && ok "$v" || { bad "$v (код $c)"; diff <(echo "$exp_getopt") <(echo "$out"); cat "$W/err"; }
+done
+
+# sudo песочницы: ставится сам, пароль alpine, под ним uid 0
+mkdir -p "$W/root/usr/local/bin"; cp "$B/tests/uid.macho" "$W/root/usr/local/bin/uidtest"
+out=$(cd "$W" && wine "$OLDPWD/$B/macload.exe" uidtest 2>"$W/err")
+[ "$out" == "uid=501 euid=501 gid=20 имя=$(cd "$W" && wine "$OLDPWD/$B/macload.exe" uidtest 2>/dev/null | sed 's/.*имя=\([^ ]*\).*/\1/') SUDO_USER задан: 0" ] && [ -f "$W/root/usr/bin/sudo" ] \
+    && ok "без sudo: uid 501, sudo поставлен в /usr/bin" || { bad "без sudo: '$out'"; cat "$W/err"; }
+out=$(cd "$W" && printf 'alpine\n' | wine "$OLDPWD/$B/macload.exe" sudo -S -k uidtest 2>"$W/err"); c=$?
+[ "$out" == "uid=0 euid=0 gid=0 имя=root SUDO_USER задан: 1" ] && [ $c == 0 ] && ok "sudo с паролем alpine: root" \
+    || { bad "sudo: '$out' код $c"; cat "$W/err"; }
+out=$(cd "$W" && printf 'a\nb\nc\n' | wine "$OLDPWD/$B/macload.exe" sudo -S -k uidtest 2>&1); c=$?
+[ "$(echo "$out" | grep -c 'Sorry, try again.')" == 2 ] && echo "$out" | grep -q "3 incorrect password attempts" && \
+    ! echo "$out" | grep -q uid= && [ $c == 1 ] && ok "sudo с неверным паролем: 3 попытки, отказ" || { bad "sudo неверный: '$out' код $c"; }
+out=$(cd "$W" && wine "$OLDPWD/$B/macload.exe" sudo -k -n uidtest 2>&1 </dev/null); c=$?
+[ "$out" == "sudo: a password is required" ] && [ $c == 1 ] && ok "sudo -n без пароля: отказ" || bad "sudo -n: '$out' код $c"
 
 # ___chkstk_darwin: регистры сохранены, 256 КБ стека прощупаны без падения
 for v in chkstk.macho chkstk.chained.macho; do
