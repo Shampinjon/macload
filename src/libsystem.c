@@ -43,7 +43,7 @@ static int win2mac_errno(int e)
     }
 }
 
-static int mac2win_errno(int e)
+__attribute__((unused)) static int mac2win_errno(int e)
 {
     switch (e) {
     case 35: return 11; case 11: return 36; case 63: return 38; case 77: return 39;
@@ -393,12 +393,42 @@ SYSV static int m_setvbuf(FILE *f, char *buf, int mode, size_t sz)
 
 SYSV static void m_perror(const char *s)
 {
-    const char *msg = strerror(mac2win_errno(mac_errno));
+    const char *msg = mac_strerror(mac_errno);
     fflush(stdout);
     if (s && *s) fprintf(stderr, "%s: %s\n", s, msg);
     else fprintf(stderr, "%s\n", msg);
 }
-SYSV static char *m_strerror(int e) { return strerror(mac2win_errno(e)); }
+static const char *const mac_errmsg[] = {
+    "Undefined error: 0", "Operation not permitted", "No such file or directory", "No such process",
+    "Interrupted system call", "Input/output error", "Device not configured", "Argument list too long",
+    "Exec format error", "Bad file descriptor", "No child processes", "Resource deadlock avoided",
+    "Cannot allocate memory", "Permission denied", "Bad address", "Block device required",
+    "Resource busy", "File exists", "Cross-device link", "Operation not supported by device",
+    "Not a directory", "Is a directory", "Invalid argument", "Too many open files in system",
+    "Too many open files", "Inappropriate ioctl for device", "Text file busy", "File too large",
+    "No space left on device", "Illegal seek", "Read-only file system", "Too many links",
+    "Broken pipe", "Numerical argument out of domain", "Result too large",
+    "Resource temporarily unavailable", "Operation now in progress", "Operation already in progress",
+    "Socket operation on non-socket", "Destination address required", "Message too long",
+    "Protocol wrong type for socket", "Protocol not available", "Protocol not supported",
+    "Socket type not supported", "Operation not supported", "Protocol family not supported",
+    "Address family not supported by protocol family", "Address already in use",
+    "Can't assign requested address", "Network is down", "Network is unreachable",
+    "Network dropped connection on reset", "Software caused connection abort",
+    "Connection reset by peer", "No buffer space available", "Socket is already connected",
+    "Socket is not connected", "Can't send after socket shutdown", "Too many references",
+    "Operation timed out", "Connection refused", "Too many levels of symbolic links",
+    "File name too long", "Host is down", "No route to host", "Directory not empty",
+};
+const char *mac_strerror(int e)
+{
+    static char buf[32];
+    if (e >= 0 && e < (int)(sizeof mac_errmsg / sizeof mac_errmsg[0])) return mac_errmsg[e];
+    if (e == 92) return "Illegal byte sequence";
+    snprintf(buf, sizeof buf, "Unknown error: %d", e);
+    return buf;
+}
+SYSV static const char *m_strerror(int e) { return mac_strerror(e); }
 
 /* --- printf-семейство: вызываются из ассемблерных thunk_* --- */
 
@@ -548,6 +578,10 @@ SYSV static int m_open(const char *path, int flags, int mode) { return libsys_op
 /* read/write — безопасные точки для сигналов; чтение можно прервать (EINTR) */
 SYSV static long long m_read(int fd, void *b, size_t n)
 {
+    if (sock_is(fd)) {
+        if (sig_deliverable() && sig_check() == 2) { mac_errno = 4; return -1; }
+        return sock_read(fd, b, (unsigned)(n > 0x7fffffff ? 0x7fffffff : n));
+    }
     for (;;) {
         if (sig_deliverable() && sig_check() == 2) { mac_errno = 4; return -1; }
         if (n > 0x7fffffff) n = 0x7fffffff;
@@ -568,6 +602,7 @@ SYSV static long long m_write(int fd, const void *b, size_t n)
 {
     if (sig_deliverable() && sig_check() == 2) { mac_errno = 4; return -1; }
     if (n > 0x7fffffff) n = 0x7fffffff;
+    if (sock_is(fd)) return sock_write(fd, b, (unsigned)n);
     int r = _write(fd, b, (unsigned)n);
     if (r < 0) {
         set_err();
@@ -579,7 +614,13 @@ SYSV static long long m_write(int fd, const void *b, size_t n)
     }
     return r;
 }
-SYSV static int  m_close(int fd) { int r = _close(fd); if (r < 0) set_err(); else fd_set_cloexec(fd, 0); return r; }
+SYSV static int  m_close(int fd)
+{
+    if (sock_is(fd)) { fd_set_cloexec(fd, 0); return sock_close(fd); }
+    int r = _close(fd);
+    if (r < 0) set_err(); else fd_set_cloexec(fd, 0);
+    return r;
+}
 SYSV static long long m_lseek(int fd, long long off, int wh) { long long r = _lseeki64(fd, off, wh); if (r < 0) set_err(); return r; }
 SYSV static int  m_unlink(const char *p) { wchar_t *w = path_to_win(p); int r = _wunlink(w); if (r < 0) set_err(); free(w); return r; }
 int path_looks_executable(const wchar_t *w);
@@ -789,7 +830,7 @@ static void *shim_lookup_exact(const char *name)
     for (const struct shim_entry *e = posixfs_shims; e->name; e++)
         if (!strcmp(e->name, name)) return e->addr;
     const struct shim_entry *const more[] = {
-        process_shims, signal_shims, tty_shims, unix_shims, unix_shims2, wchar_shims, regex_shims, iconv_shims
+        sock_shims, process_shims, signal_shims, tty_shims, unix_shims, unix_shims2, wchar_shims, regex_shims, iconv_shims
     };
     for (size_t t = 0; t < sizeof more / sizeof more[0]; t++)
         for (const struct shim_entry *e = more[t]; e->name; e++)

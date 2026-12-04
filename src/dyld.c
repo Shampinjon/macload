@@ -46,7 +46,16 @@ int dyld_is_hle(const char *name)
         "/usr/lib/libgcc_s.1.dylib", "/usr/lib/libinfo.dylib", "/usr/lib/libutil.dylib",
         "/usr/lib/libiconv.2.dylib", "/usr/lib/libiconv.dylib", "/usr/lib/libcharset.1.dylib",
         "/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation",
-        "/System/Library/Frameworks/CoreServices.framework/Versions/A/CoreServices", NULL
+        "/System/Library/Frameworks/CoreServices.framework/Versions/A/CoreServices",
+        /* системные библиотеки, которые curl/openssl тянут «на всякий случай»:
+         * своих реализаций нет, функции — заглушки (iconv.c) */
+        "/System/Library/Frameworks/Security.framework/Versions/A/Security",
+        "/System/Library/Frameworks/SystemConfiguration.framework/Versions/A/SystemConfiguration",
+        "/System/Library/Frameworks/LDAP.framework/Versions/A/LDAP",
+        "/System/Library/Frameworks/Kerberos.framework/Versions/A/Kerberos",
+        "/System/Library/Frameworks/GSS.framework/Versions/A/GSS",
+        "/System/Library/Frameworks/CFNetwork.framework/Versions/A/CFNetwork",
+        "/usr/lib/libicucore.A.dylib", "/usr/lib/libresolv.9.dylib", NULL
     };
     if (!strncmp(name, "/usr/lib/system/", 16)) return 1;
     for (int i = 0; hle[i]; i++) if (!strcmp(name, hle[i])) return 1;
@@ -151,6 +160,19 @@ const char *dyld_alias_package(const char *name)
  * Делаем ту же замену; префикс Homebrew на Intel-маках — /usr/local. */
 static wchar_t *find_dylib(const char *name, macho_image *loader)
 {
+    /* @@HOMEBREW_CELLAR@@/<пакет>/<версия>/lib/x -> /usr/local/opt/<пакет>/lib/x:
+     * --brew кладёт пакеты в opt без каталога версии */
+    if (!strncmp(name, "@@HOMEBREW_CELLAR@@/", 20)) {
+        const char *pkg = name + 20, *ver = strchr(pkg, '/');
+        const char *rest = ver ? strchr(ver + 1, '/') : NULL;
+        if (rest) {
+            char *fixed = malloc(strlen(name) + 32);
+            sprintf(fixed, "/usr/local/opt/%.*s%s", (int)(ver - pkg), pkg, rest);
+            wchar_t *w = find_dylib_real(fixed, loader);
+            free(fixed);
+            if (w) return w;
+        }
+    }
     static const char *const pre[][2] = {
         { "@@HOMEBREW_PREFIX@@", "/usr/local" }, { "@@HOMEBREW_CELLAR@@", "/usr/local/Cellar" },
     };

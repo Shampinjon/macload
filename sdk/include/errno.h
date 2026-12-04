@@ -24,4 +24,7 @@ extern int *__error(void);
 #define EPIPE 32
 #define EILSEQ 92
 #define E2BIG 7
+#define EINPROGRESS 36
+#define ECONNREFUSED 61
+#define EADDRINUSE 48
 #endif

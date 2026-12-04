@@ -317,6 +317,7 @@ ok:
 static int bytes_available(int fd)
 {
     HANDLE h = fd_handle(fd);
+    if (sock_is(fd)) return sock_nread(fd);
     DWORD avail = 0, ty = GetFileType(h);
     if (is_console_input(h)) {
         DWORD n = 0;
@@ -344,7 +345,8 @@ SYSV static int m_ioctl(int fd, unsigned long req, void *arg)
     }
     case 0x80087467: return tty_fd(fd) ? 0 : -1;    /* TIOCSWINSZ */
     case 0x4004667f: *(int *)arg = bytes_available(fd); return 0;   /* FIONREAD */
-    case 0x8004667e: return 0;                      /* FIONBIO */
+    case 0x8004667e:                                /* FIONBIO */
+        return sock_is(fd) ? sock_fionbio(fd, *(int *)arg) : 0;
     case 0x20006601: fd_set_cloexec(fd, 1); return 0;   /* FIOCLEX */
     case 0x20006602: fd_set_cloexec(fd, 0); return 0;   /* FIONCLEX */
     case 0x40047477:                                /* TIOCGPGRP */
@@ -383,6 +385,7 @@ static int read_ready(int fd, HANDLE *wait_on)
     HANDLE h = fd_handle(fd);
     *wait_on = NULL;
     if (h == INVALID_HANDLE_VALUE) return -1;
+    if (sock_is(fd)) return (sock_ready(fd) & 5) != 0;    /* данные, конец или ошибка */
     if (is_console_input(h)) {
         if (g_con_len) return 1;
         INPUT_RECORD rec[32];
@@ -438,8 +441,10 @@ static int do_select(int nfds, mac_fd_set *r, mac_fd_set *w, mac_fd_set *e, long
             }
             if (fs_isset(w, fd)) {
                 if (fd_handle(fd) == INVALID_HANDLE_VALUE) { SET_ERRNO(M_EBADF); return -1; }
-                fs_set(&wo, fd); count++;
+                if (!sock_is(fd) || (sock_ready(fd) & 6)) { fs_set(&wo, fd); count++; }
+                else polling = 1;                /* connect ещё идёт */
             }
+            if (fs_isset(e, fd) && sock_is(fd) && (sock_ready(fd) & 4)) { fs_set(&eo, fd); count++; }
         }
         if (count || timeout_ms == 0) {
             if (r) *r = ro;
@@ -508,7 +513,12 @@ SYSV static int m_poll(mac_pollfd *fds, unsigned n, int timeout)
                 else if (wo && nw < MAXIMUM_WAIT_OBJECTS - 2) waits[nw++] = wo;
                 else polling = 1;
             }
-            if (fds[i].events & POLLOUT) fds[i].revents |= POLLOUT;
+            if (sock_is(fds[i].fd)) {
+                int st = sock_ready(fds[i].fd);
+                if (st & 4) fds[i].revents |= 0x8;               /* POLLERR */
+                if ((fds[i].events & POLLOUT) && (st & 6)) fds[i].revents |= POLLOUT;
+                if (!fds[i].revents) polling = 1;
+            } else if (fds[i].events & POLLOUT) fds[i].revents |= POLLOUT;
             if (fds[i].revents) count++;
         }
         if (count || timeout == 0) return count;

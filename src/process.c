@@ -707,6 +707,7 @@ int fork_child_main(int argc, char **argv_unused)
     ts_set(g_fork_ctx.ts);
     pthread_after_fork_child();
     sig_after_fork_child();
+    sock_init();
     _setmode(0, _O_BINARY); _setmode(1, _O_BINARY); _setmode(2, _O_BINARY);
     NT_TIB *tib = (NT_TIB *)NtCurrentTeb();
     tib->StackBase = (void *)g_stack_hi;
@@ -825,6 +826,7 @@ SYSV static int m_dup(int fd)
     int r = _dup(fd);
     if (r < 0) { SET_ERRNO(M_EBADF); return -1; }
     fd_noinherit(r);
+    sock_dup(fd, r);
     fd_set_cloexec(r, 0);
     return r;
 }
@@ -833,8 +835,10 @@ SYSV static int m_dup2(int fd, int nfd)
 {
     if (_get_osfhandle(fd) == -1 || nfd < 0 || nfd >= MAXFD) { SET_ERRNO(M_EBADF); return -1; }
     if (fd == nfd) return nfd;
+    if (sock_is(nfd)) sock_forget(nfd);
     if (_dup2(fd, nfd) < 0) { SET_ERRNO(M_EBADF); return -1; }
     fd_noinherit(nfd);
+    sock_dup(fd, nfd);
     fd_set_cloexec(nfd, 0);
     return nfd;
 }
@@ -855,6 +859,7 @@ SYSV static int m_fcntl(int fd, int cmd, long arg)
             if (_get_osfhandle(k) == -1) {
                 if (_dup2(fd, k) < 0) break;
                 fd_noinherit(k);
+                sock_dup(fd, k);
                 fd_set_cloexec(k, cmd == F_DUPFD_CLOEXEC);
                 return k;
             }
@@ -863,12 +868,13 @@ SYSV static int m_fcntl(int fd, int cmd, long arg)
     case F_GETFD: return fd < MAXFD ? g_cloexec[fd] : 0;
     case F_SETFD: fd_set_cloexec(fd, (int)(arg & 1)); return 0;
     case F_GETFL: {
+        if (sock_is(fd)) return sock_getfl(fd);
         /* режим доступа не узнать — отвечаем «чтение и запись» */
         DWORD ty = GetFileType((HANDLE)_get_osfhandle(fd));
         (void)ty;
         return 2;
     }
-    case F_SETFL: return 0;            /* O_NONBLOCK и т.п. не поддерживаем */
+    case F_SETFL: return sock_is(fd) ? sock_setfl(fd, arg) : 0;   /* у файлов и pipe O_NONBLOCK не поддерживаем */
     default: return 0;
     }
 }
@@ -878,6 +884,7 @@ SYSV static int m_fcntl(int fd, int cmd, long arg)
 void proc_init(void)
 {
     sig_init();
+    sock_init();
     /* Признак «нас запустил macload» — и убрать его из окружения программы */
     wchar_t v[8];
     if (GetEnvironmentVariableW(L"MACLOAD_CHILD", v, 8)) {

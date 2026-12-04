@@ -294,8 +294,32 @@ SYSV static unsigned long m_CFArrayGetTypeID(void) { return 19; }
 static void *kCF_dummy_value;
 static uint64_t CF_constant_string_class[16];
 
+/* SystemConfiguration: curl при старте спрашивает настройки прокси — их нет */
+SYSV static void *m_SCDynamicStoreCopyProxies(void *store) { return NULL; }
+
+/* memset_s, strerror_r, xattr */
+SYSV static int m_memset_s(void *d, size_t dmax, int c, size_t n)
+{
+    if (!d) return 22;
+    memset(d, c, n < dmax ? n : dmax);
+    return n > dmax ? 84 : 0;    /* EOVERFLOW */
+}
+SYSV static int m_strerror_r(int e, char *buf, size_t n)
+{
+    const char *s = mac_strerror(e);
+    if (!n) return 34;
+    snprintf(buf, n, "%s", s);
+    return strlen(s) >= n ? 34 : 0;
+}
+SYSV static int m_xattr_unsupported(void) { SET_ERRNO(45); return -1; }   /* ENOTSUP */
+
 #define F(sym, fn) { #sym, (void *)(fn) }
 const struct shim_entry iconv_shims[] = {
+    F(_SCDynamicStoreCopyProxies, m_SCDynamicStoreCopyProxies),
+    F(_memset_s, m_memset_s), F(_strerror_r, m_strerror_r),
+    F(_fsetxattr, m_xattr_unsupported), F(_setxattr, m_xattr_unsupported),
+    F(_getxattr, m_xattr_unsupported), F(_fgetxattr, m_xattr_unsupported),
+    F(_removexattr, m_xattr_unsupported), F(_listxattr, m_xattr_unsupported),
     F(_iconv_open, m_iconv_open), F(_iconv, m_iconv), F(_iconv_close, m_iconv_close),
     F(_libiconv_open, m_iconv_open), F(_libiconv, m_iconv), F(_libiconv_close, m_iconv_close),
     F(_CFArrayGetCount, m_CF_zero), F(_CFArrayGetValueAtIndex, m_CF_null),

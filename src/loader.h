@@ -164,6 +164,7 @@ void  update_cleanup(void);
 int   update_check(void);
 int   update_install(int assume_yes);
 void  libsys_init(void);
+const char *mac_strerror(int e);
 char **libsys_environ(void);
 wchar_t *u8_to_w(const char *s);
 char    *w_to_u8(const wchar_t *w);
@@ -208,6 +209,21 @@ void *sig_event(void);
 /* tty.c, unix.c, wchar.c, regex.c, iconv.c */
 extern const struct shim_entry tty_shims[], unix_shims[], unix_shims2[], wchar_shims[], regex_shims[], iconv_shims[];
 void  tty_init(void);
+
+/* sock.c — сокеты поверх Winsock */
+extern const struct shim_entry sock_shims[];
+void  sock_init(void);
+int   sock_is(int fd);
+void  sock_dup(int from, int to);
+void  sock_forget(int fd);
+int   sock_read(int fd, void *buf, unsigned n);
+int   sock_write(int fd, const void *buf, unsigned n);
+int   sock_close(int fd);
+int   sock_getfl(int fd);
+int   sock_setfl(int fd, long fl);
+int   sock_fionbio(int fd, int on);
+int   sock_nread(int fd);
+int   sock_ready(int fd);          /* 1 — чтение, 2 — запись, 4 — ошибка */
 void  tty_restore(void);
 int   tty_read(int fd, void *buf, unsigned n);
 void  macload_exit_process(int code) __attribute__((noreturn));

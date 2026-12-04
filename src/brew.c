@@ -264,12 +264,15 @@ static void delete_tree(const wchar_t *dir)
     RemoveDirectoryW(dir);
 }
 
+static int g_noclobber;     /* copy_tree: не перезаписывать существующие файлы */
+
 static int copy_tree(const wchar_t *src, const wchar_t *dst)
 {
     DWORD a = GetFileAttributesW(src);
     if (a == INVALID_FILE_ATTRIBUTES) return -1;
     if (!(a & FILE_ATTRIBUTE_DIRECTORY)) {
         make_parents(dst);
+        if (g_noclobber && GetFileAttributesW(dst) != INVALID_FILE_ATTRIBUTES) return 0;
         return CopyFileW(src, dst, FALSE) ? 0 : -1;
     }
     make_parents(dst);
@@ -543,6 +546,10 @@ static int try_tag(const char *repo, const char *tag, const char *token, bottle_
         jval *m = ms->items[i], *pl = json_get(m, "platform"), *an = json_get(m, "annotations");
         const char *arch = json_str(pl, "architecture"), *os = json_str(pl, "os");
         const char *osv = json_str(pl, "os.version"), *dig = json_str(an, "sh.brew.bottle.digest");
+        const char *ref = json_str(an, "org.opencontainers.image.ref.name");
+        size_t rl = ref ? strlen(ref) : 0;
+        int all = !pl && dig && rl > 4 && !strcmp(ref + rl - 4, ".all");   /* для любой платформы */
+        if (all) { arch = "amd64"; os = "darwin"; osv = "любая macOS"; }
         if (!arch || !os || !dig || strcmp(arch, "amd64") || strcmp(os, "darwin")) continue;
         /* берём сборку под самую старую macOS: она зовёт меньше новых функций */
         if (found && osv && os_ver_num(osv) >= os_ver_num(b->osver)) continue;
@@ -644,6 +651,45 @@ static void scan_tree(const wchar_t *dir, char ***names, int *n, int depth)
 /* Установка                                                           */
 /* ------------------------------------------------------------------ */
 
+/* Что Homebrew делает после установки (post_install), без запуска brew:
+ * файлы настроек из .bottle/etc -> /usr/local/etc (не затирая свои),
+ * сертификаты для openssl (без них HTTPS не проверить). */
+static void copy_file_w(const wchar_t *src, const wchar_t *dst)
+{
+    make_parents(dst);
+    CopyFileW(src, dst, FALSE);
+}
+
+static void post_install(const char *name, const wchar_t *dest, const wchar_t *root)
+{
+    wchar_t src[MAX_PATH * 2], dst[MAX_PATH * 2], etc[MAX_PATH * 2];
+    swprintf(etc, MAX_PATH * 2, L"%ls\\usr\\local\\etc", root);
+    swprintf(src, MAX_PATH * 2, L"%ls\\.bottle\\etc", dest);
+    if (GetFileAttributesW(src) != INVALID_FILE_ATTRIBUTES) {
+        g_noclobber = 1;
+        copy_tree(src, etc);
+        g_noclobber = 0;
+    }
+    wchar_t ca[MAX_PATH * 2];
+    swprintf(ca, MAX_PATH * 2, L"%ls\\ca-certificates\\cert.pem", etc);
+    if (!strcmp(name, "ca-certificates")) {
+        swprintf(src, MAX_PATH * 2, L"%ls\\share\\ca-certificates\\cacert.pem", dest);
+        copy_file_w(src, ca);
+    }
+    /* openssl@3 (и openssl@1.1) читает /usr/local/etc/openssl@N/cert.pem */
+    if (GetFileAttributesW(ca) != INVALID_FILE_ATTRIBUTES) {
+        static const wchar_t *const dirs[] = { L"openssl@3", L"openssl@1.1", L"openssl" };
+        for (int i = 0; i < 3; i++) {
+            swprintf(dst, MAX_PATH * 2, L"%ls\\%ls", etc, dirs[i]);
+            int wanted = GetFileAttributesW(dst) != INVALID_FILE_ATTRIBUTES ||
+                         (!strncmp(name, "openssl", 7) && i == 0);
+            if (!wanted) continue;
+            swprintf(dst, MAX_PATH * 2, L"%ls\\%ls\\cert.pem", etc, dirs[i]);
+            copy_file_w(ca, dst);
+        }
+    }
+}
+
 static char *g_done[256];
 static int g_ndone, g_errors;
 
@@ -717,6 +763,8 @@ static int install_one(const char *name, const char *version, int top)
         g_errors++;
         return -1;
     }
+    post_install(name, dest, root);
+
     /* программы — в /usr/local/bin */
     wchar_t bin[MAX_PATH * 2], lbin[MAX_PATH * 2];
     swprintf(bin, MAX_PATH * 2, L"%ls\\bin", dest);

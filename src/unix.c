@@ -341,12 +341,6 @@ SYSV static void  m_setservent(int stay) { }
 SYSV static void  m_endservent(void) { }
 SYSV static void *m_getservbyname(const char *n, const char *p) { return NULL; }
 SYSV static void *m_getservbyport(int port, const char *p) { return NULL; }
-SYSV static int   m_socket(int d, int t, int p) { SET_ERRNO(47); return -1; }   /* EAFNOSUPPORT */
-SYSV static int   m_connect(int s, const void *a, unsigned l) { SET_ERRNO(38); return -1; }   /* ENOTSOCK */
-SYSV static int   m_getpeername(int s, void *a, unsigned *l) { SET_ERRNO(38); return -1; }
-SYSV static int   m_getaddrinfo(const char *h, const char *s, const void *hints, void **res) { *res = NULL; return 4; }  /* EAI_FAIL */
-SYSV static void  m_freeaddrinfo(void *ai) { }
-SYSV static const char *m_gai_strerror(int e) { return "сеть в macload пока не поддерживается"; }
 
 /* ------------------------------------------------------------------ */
 /* tsearch / tfind / tdelete / twalk                                   */
@@ -769,8 +763,6 @@ const struct shim_entry unix_shims[] = {
     F(_setreuid, m_setreuid), F(_setregid, m_setregid), F(_initgroups, m_initgroups),
     F(_getservent, m_getservent), F(_setservent, m_setservent), F(_endservent, m_endservent),
     F(_getservbyname, m_getservbyname), F(_getservbyport, m_getservbyport),
-    F(_socket, m_socket), F(_connect, m_connect), F(_getpeername, m_getpeername),
-    F(_getaddrinfo, m_getaddrinfo), F(_freeaddrinfo, m_freeaddrinfo), F(_gai_strerror, m_gai_strerror),
     F(_tsearch, m_tsearch), F(_tfind, m_tfind), F(_tdelete, m_tdelete), F(_twalk, m_twalk),
     F(_mmap, m_mmap), F(_munmap, m_munmap), F(_mprotect, m_mprotect), F(_msync, m_msync),
     F(_madvise, m_madvise), F(_posix_madvise, m_madvise),
