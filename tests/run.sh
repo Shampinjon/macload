@@ -163,6 +163,14 @@ out=$(cd "$W" && printf 'a\nb\nc\n' | wine "$OLDPWD/$B/vdk.exe" sudo -S -k uidte
     ! echo "$out" | grep -q uid= && [ $c == 1 ] && ok "sudo с неверным паролем: 3 попытки, отказ" || { bad "sudo неверный: '$out' код $c"; }
 out=$(cd "$W" && wine "$OLDPWD/$B/vdk.exe" sudo -k -n uidtest 2>&1 </dev/null); c=$?
 [ "$out" == "sudo: a password is required" ] && [ $c == 1 ] && ok "sudo -n без пароля: отказ" || bad "sudo -n: '$out' код $c"
+# смена пароля sudo: после неё alpine не подходит, новый подходит
+out=$(cd "$W" && printf 'alpine\nнов1\nнов1\n' | wine "$OLDPWD/$B/vdk.exe" sudo -S -k --set-password 2>&1); c=$?
+echo "$out" | grep -q "пароль изменён" && [ $c == 0 ] && ok "sudo --set-password: пароль изменён" || bad "set-password: '$out' код $c"
+out=$(cd "$W" && printf 'alpine\nalpine\nalpine\n' | wine "$OLDPWD/$B/vdk.exe" sudo -S -k uidtest 2>&1); c=$?
+! echo "$out" | grep -q uid= && [ $c == 1 ] && ok "после смены alpine не подходит" || bad "alpine после смены: '$out'"
+out=$(cd "$W" && printf 'нов1\n' | wine "$OLDPWD/$B/vdk.exe" sudo -S -k uidtest 2>&1); c=$?
+echo "$out" | grep -q "uid=0" && ok "новый пароль подходит" || bad "новый пароль: '$out' код $c"
+rm -f "$W/root/usr/local/etc/macload-sudo"
 
 # команды vdk: version, help, info, старые ключи; обёртка /usr/bin/vdk
 V=$(cat VERSION)
