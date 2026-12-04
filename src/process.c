@@ -78,6 +78,18 @@ static const wchar_t *self_exe(void)
 
 void fd_set_cloexec(int fd, int on) { if (fd >= 0 && fd < MAXFD) g_cloexec[fd] = (uint8_t)on; }
 
+/* O_NONBLOCK у pipe и файлов: запоминаем вместе с хэндлом, так что после
+ * close и повторного использования номера флаг сам «сбрасывается» */
+static intptr_t g_nonblock_h[MAXFD];
+int fd_nonblock(int fd)
+{
+    return fd >= 0 && fd < MAXFD && g_nonblock_h[fd] && g_nonblock_h[fd] == _get_osfhandle(fd);
+}
+static void fd_set_nonblock(int fd, int on)
+{
+    if (fd >= 0 && fd < MAXFD) g_nonblock_h[fd] = on ? _get_osfhandle(fd) : 0;
+}
+
 /* Наши дескрипторы не наследуются сами: потомку их передаём явно (копиями) */
 void fd_noinherit(int fd)
 {
@@ -829,6 +841,7 @@ SYSV static int m_dup(int fd)
     sock_dup(fd, r);
     dirfd_dup(fd, r);
     fd_set_cloexec(r, 0);
+    fd_set_nonblock(r, fd_nonblock(fd));
     return r;
 }
 
@@ -842,6 +855,7 @@ SYSV static int m_dup2(int fd, int nfd)
     sock_dup(fd, nfd);
     dirfd_dup(fd, nfd);
     fd_set_cloexec(nfd, 0);
+    fd_set_nonblock(nfd, fd_nonblock(fd));
     return nfd;
 }
 
@@ -864,6 +878,7 @@ SYSV static int m_fcntl(int fd, int cmd, long arg)
                 sock_dup(fd, k);
                 dirfd_dup(fd, k);
                 fd_set_cloexec(k, cmd == F_DUPFD_CLOEXEC);
+                fd_set_nonblock(k, fd_nonblock(fd));
                 return k;
             }
         SET_ERRNO(M_EMFILE);
@@ -875,9 +890,12 @@ SYSV static int m_fcntl(int fd, int cmd, long arg)
         /* режим доступа не узнать — отвечаем «чтение и запись» */
         DWORD ty = GetFileType((HANDLE)_get_osfhandle(fd));
         (void)ty;
-        return 2;
+        return 2 | (fd_nonblock(fd) ? 4 : 0);
     }
-    case F_SETFL: return sock_is(fd) ? sock_setfl(fd, arg) : 0;   /* у файлов и pipe O_NONBLOCK не поддерживаем */
+    case F_SETFL:
+        if (sock_is(fd)) return sock_setfl(fd, arg);
+        fd_set_nonblock(fd, (arg & 4) != 0);             /* O_NONBLOCK macOS = 4 */
+        return 0;
     default: return 0;
     }
 }

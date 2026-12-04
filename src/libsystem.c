@@ -605,6 +605,16 @@ SYSV static long long m_read(int fd, void *b, size_t n)
         if (sig_deliverable() && sig_check() == 2) { mac_errno = 4; return -1; }
         return sock_read(fd, b, (unsigned)(n > 0x7fffffff ? 0x7fffffff : n));
     }
+    if (fd_nonblock(fd)) {
+        /* неблокирующий pipe: данных нет — EAGAIN, другая сторона закрыта — конец */
+        HANDLE h = (HANDLE)_get_osfhandle(fd);
+        if (GetFileType(h) == FILE_TYPE_PIPE) {
+            DWORD avail = 0;
+            if (!PeekNamedPipe(h, NULL, 0, NULL, &avail, NULL)) return 0;
+            if (!avail) { mac_errno = 35; return -1; }
+            if (n > avail) n = avail;
+        }
+    }
     for (;;) {
         if (sig_deliverable() && sig_check() == 2) { mac_errno = 4; return -1; }
         if (n > 0x7fffffff) n = 0x7fffffff;

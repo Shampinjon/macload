@@ -190,6 +190,7 @@ int   fork_child_main(int argc, char **argv);
 void  proc_init(void);
 void  fd_set_cloexec(int fd, int on);
 void  fd_noinherit(int fd);
+int   fd_nonblock(int fd);       /* O_NONBLOCK у pipe/файла */
 int   exec_wait_exit_code(unsigned long code);
 extern uintptr_t g_stack_lo, g_stack_hi;   /* стек программы (в арене) */
 int   proc_poll_exited(void);                 /* сколько потомков завершилось с прошлого раза */

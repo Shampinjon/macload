@@ -255,6 +255,33 @@ static void memory_and_files(void)
     printf("stpcpy: %s (%d байт), strcasestr: %s\n", buf, (int)(e2 - buf), strcasestr("Hello World", "WORLD"));
 }
 
+/* Неблокирующий pipe: так curl вычитывает канал пробуждения */
+static void nonblock_pipe(void)
+{
+    int p[2];
+    char buf[64];
+    if (pipe(p)) { printf("pipe: ошибка\n"); return; }
+    int fl = fcntl(p[0], F_GETFL);
+    printf("pipe O_NONBLOCK: до %d, ", (fl & O_NONBLOCK) != 0);
+    fcntl(p[0], F_SETFL, fl | O_NONBLOCK);
+    printf("после %d\n", (fcntl(p[0], F_GETFL) & O_NONBLOCK) != 0);
+    errno = 0;
+    ssize_t r = read(p[0], buf, sizeof buf);
+    printf("пустой: %d, EAGAIN: %d\n", (int)r, r < 0 && errno == EAGAIN);
+    write(p[1], "abc", 3);
+    r = read(p[0], buf, sizeof buf);
+    printf("с данными: %d\n", (int)r);
+    r = read(p[0], buf, sizeof buf);
+    printf("снова пустой: %d, EAGAIN: %d\n", (int)r, r < 0 && errno == EAGAIN);
+    int d = dup(p[0]);
+    printf("dup сохраняет O_NONBLOCK: %d\n", (fcntl(d, F_GETFL) & O_NONBLOCK) != 0);
+    close(d);
+    close(p[1]);
+    r = read(p[0], buf, sizeof buf);
+    printf("писатель закрыт: %d\n", (int)r);
+    close(p[0]);
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IOFBF, 0);
@@ -274,6 +301,7 @@ int main(void)
     conv();
     trees();
     memory_and_files();
+    nonblock_pipe();
     printf("готово\n");
     return 0;
 }
