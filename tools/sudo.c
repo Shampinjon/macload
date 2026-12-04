@@ -12,6 +12,7 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <time.h>
+#include <errno.h>
 #include <termios.h>
 #include <pwd.h>
 
@@ -196,6 +197,12 @@ int main(int argc, char **argv)
     }
     setenv("SUDO_COMMAND", argv[i], 1);
     execvp(argv[i], argv + i);
-    fprintf(stderr, "sudo: %s: command not found\n", argv[i]);
+    {
+        int e = errno;
+        if (e == ENOENT) {
+            const char *pa = getenv("PATH");
+            fprintf(stderr, "sudo: %s: command not found (PATH=%s)\n", argv[i], pa ? pa : "<не задан>");
+        } else fprintf(stderr, "sudo: %s: %s\n", argv[i], strerror(e));
+    }
     return 1;
 }
