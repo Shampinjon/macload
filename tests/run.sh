@@ -15,7 +15,7 @@ bad() { echo "  FAIL  $1"; fail=$((fail+1)); }
 
 run_mac() {  # $1=macho, остальные — аргументы macload
     local m=$1; shift
-    (cd "$W" && wine "$OLDPWD/$B/macload.exe" "$@" "$OLDPWD/$m" a "b c" "в") 2>"$W/err"
+    (cd "$W" && wine "$OLDPWD/$B/vdk.exe" "$@" "$OLDPWD/$m" a "b c" "в") 2>"$W/err"
 }
 
 for src in tests/*.c; do
@@ -39,7 +39,7 @@ gcc -O1 -w -o "$W/process.native" tests/process.c && exp=$(cd "$W" && ./process.
 for v in process.macho process.chained.macho; do
     cp "$B/tests/$v" "$W/$v"
     for flags in "" "-s"; do
-        got=$(cd "$W" && timeout 300 wine "$OLDPWD/$B/macload.exe" $flags "./$v" 2>"$W/err"); gotc=$?
+        got=$(cd "$W" && timeout 300 wine "$OLDPWD/$B/vdk.exe" $flags "./$v" 2>"$W/err"); gotc=$?
         if [ "$got" == "$exp" ] && [ $gotc == $expc ]; then ok "$v ${flags:-   }"
         else bad "$v ${flags:-   } (код $gotc)"; diff <(echo "$exp") <(echo "$got") | head -10; cat "$W/err"; fi
     done
@@ -127,14 +127,14 @@ dladdr(base_add): 1, файл libbase.dylib: 1, имя: base_add
 _NSGetExecutablePath: 0, оканчивается на .macho: 1"
 for v in dyltest.macho dyltest.chained.macho; do
     for flags in "" "-s"; do
-        out=$(cd "$W" && wine "$OLDPWD/$B/macload.exe" $flags "$OLDPWD/$B/tests/$v" 2>"$W/err"); c=$?
+        out=$(cd "$W" && wine "$OLDPWD/$B/vdk.exe" $flags "$OLDPWD/$B/tests/$v" 2>"$W/err"); c=$?
         [ "$out" == "$exp_dyl" ] && [ $c == 0 ] && ok "$v ${flags:-   }" || { bad "$v $flags (код $c)"; diff <(echo "$exp_dyl") <(echo "$out"); cat "$W/err"; }
     done
 done
 
 # Нет обязательной библиотеки — понятная ошибка, как у dyld
 mkdir -p "$W/nolib" && cp "$B/tests/dyltest.macho" "$W/nolib/"
-(cd "$W" && wine "$OLDPWD/$B/macload.exe" "$W/nolib/dyltest.macho") >/dev/null 2>"$W/err"; c=$?
+(cd "$W" && wine "$OLDPWD/$B/vdk.exe" "$W/nolib/dyltest.macho") >/dev/null 2>"$W/err"; c=$?
 grep -q "Library not loaded: @rpath/libmid.dylib" "$W/err" && [ $c == 1 ] && ok "нет библиотеки: $(head -1 "$W/err" | cut -c1-60)" || { bad "нет библиотеки (код $c)"; cat "$W/err"; }
 
 # getopt / getopt_long: поведение BSD (macOS)
@@ -152,17 +152,34 @@ done
 
 # sudo песочницы: ставится сам, пароль alpine, под ним uid 0
 mkdir -p "$W/root/usr/local/bin"; cp "$B/tests/uid.macho" "$W/root/usr/local/bin/uidtest"
-out=$(cd "$W" && wine "$OLDPWD/$B/macload.exe" uidtest 2>"$W/err")
-[ "$out" == "uid=501 euid=501 gid=20 имя=$(cd "$W" && wine "$OLDPWD/$B/macload.exe" uidtest 2>/dev/null | sed 's/.*имя=\([^ ]*\).*/\1/') SUDO_USER задан: 0" ] && [ -f "$W/root/usr/bin/sudo" ] \
+out=$(cd "$W" && wine "$OLDPWD/$B/vdk.exe" uidtest 2>"$W/err")
+[ "$out" == "uid=501 euid=501 gid=20 имя=$(cd "$W" && wine "$OLDPWD/$B/vdk.exe" uidtest 2>/dev/null | sed 's/.*имя=\([^ ]*\).*/\1/') SUDO_USER задан: 0" ] && [ -f "$W/root/usr/bin/sudo" ] \
     && ok "без sudo: uid 501, sudo поставлен в /usr/bin" || { bad "без sudo: '$out'"; cat "$W/err"; }
-out=$(cd "$W" && printf 'alpine\n' | wine "$OLDPWD/$B/macload.exe" sudo -S -k uidtest 2>"$W/err"); c=$?
+out=$(cd "$W" && printf 'alpine\n' | wine "$OLDPWD/$B/vdk.exe" sudo -S -k uidtest 2>"$W/err"); c=$?
 [ "$out" == "uid=0 euid=0 gid=0 имя=root SUDO_USER задан: 1" ] && [ $c == 0 ] && ok "sudo с паролем alpine: root" \
     || { bad "sudo: '$out' код $c"; cat "$W/err"; }
-out=$(cd "$W" && printf 'a\nb\nc\n' | wine "$OLDPWD/$B/macload.exe" sudo -S -k uidtest 2>&1); c=$?
+out=$(cd "$W" && printf 'a\nb\nc\n' | wine "$OLDPWD/$B/vdk.exe" sudo -S -k uidtest 2>&1); c=$?
 [ "$(echo "$out" | grep -c 'Sorry, try again.')" == 2 ] && echo "$out" | grep -q "3 incorrect password attempts" && \
     ! echo "$out" | grep -q uid= && [ $c == 1 ] && ok "sudo с неверным паролем: 3 попытки, отказ" || { bad "sudo неверный: '$out' код $c"; }
-out=$(cd "$W" && wine "$OLDPWD/$B/macload.exe" sudo -k -n uidtest 2>&1 </dev/null); c=$?
+out=$(cd "$W" && wine "$OLDPWD/$B/vdk.exe" sudo -k -n uidtest 2>&1 </dev/null); c=$?
 [ "$out" == "sudo: a password is required" ] && [ $c == 1 ] && ok "sudo -n без пароля: отказ" || bad "sudo -n: '$out' код $c"
+
+# команды vdk: version, help, info, старые ключи; обёртка /usr/bin/vdk
+V=$(cat VERSION)
+out=$(cd "$W" && wine "$OLDPWD/$B/vdk.exe" version 2>&1 | tr -d '\r' | head -1)
+[[ "$out" == "vdk $V"* ]] && ok "vdk version" || bad "vdk version: '$out'"
+out=$(cd "$W" && wine "$OLDPWD/$B/vdk.exe" --version 2>&1 | tr -d '\r' | head -1)
+[[ "$out" == "macload $V"* ]] && ok "--version по-старому (для --update версий до 0.0.6)" || bad "--version: '$out'"
+out=$(cd "$W" && wine "$OLDPWD/$B/vdk.exe" help 2>&1 | tr -d '\r'); c=$?
+echo "$out" | grep -q "vdk install пакет" && echo "$out" | grep -q "vdk update" && ok "vdk help" || bad "vdk help: '$out'"
+a=$(cd "$W" && wine "$OLDPWD/$B/vdk.exe" info "$OLDPWD/$B/tests/hello.macho" 2>&1 | tr -d '\r')
+b=$(cd "$W" && wine "$OLDPWD/$B/vdk.exe" --dump "$OLDPWD/$B/tests/hello.macho" 2>&1 | tr -d '\r')
+[ -n "$a" ] && [ "$a" == "$b" ] && ok "vdk info = --dump" || bad "vdk info"
+grep -q 'exec "$VDK_EXE"' "$W/root/usr/bin/vdk" && ok "/usr/bin/vdk поставлен в песочницу" || bad "нет /usr/bin/vdk"
+# файл после обновления старой версией называется macload.exe: переименуется в vdk.exe
+mkdir -p "$W/old"; cp "$B/vdk.exe" "$W/old/macload.exe"
+(cd "$W/old" && wine ./macload.exe info "$OLDPWD/$B/tests/hello.macho" >/dev/null 2>&1) || true
+[ -f "$W/old/vdk.exe" ] && [ ! -f "$W/old/macload.exe" ] && ok "macload.exe переименовывается в vdk.exe" || bad "переименование macload.exe: $(ls $W/old)"
 
 # ___chkstk_darwin: регистры сохранены, 256 КБ стека прощупаны без падения
 for v in chkstk.macho chkstk.chained.macho; do

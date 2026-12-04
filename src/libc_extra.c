@@ -83,7 +83,7 @@ SYSV static void m_arc4random_buf(void *buf, size_t n)
     while (n) {
         ULONG chunk = n > 0x10000000 ? 0x10000000 : (ULONG)n;
         if (BCryptGenRandom(NULL, p, chunk, BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0) {
-            fprintf(stderr, "macload: системный генератор случайных чисел недоступен\n");
+            fprintf(stderr, "vdk: системный генератор случайных чисел недоступен\n");
             exit_signal(6);
         }
         p += chunk;

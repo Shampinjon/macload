@@ -193,22 +193,64 @@ static const char *find_program(const char *name)
 static void usage(void)
 {
     fprintf(stderr,
-            "macload %s — запуск macOS (Mach-O x86_64) программ на Windows\n"
-            "  macload [-v] [-s] [--argv0 имя] программа [аргументы...]\n"
-            "    -v  подробный лог загрузки\n"
-            "    -s  загрузить не по родному адресу (проверка rebase)\n"
-            "  macload --dump программа     устройство файла, нереализованные функции\n"
-            "  macload --version            версия\n"
-            "  macload --check-update       проверить, есть ли новая версия\n"
-            "  macload --update [-y]        скачать и установить новую версию\n"
-            "  macload --channel [dev|stable]  обновляться сборками для разработки или релизами\n"
-            "  macload --brew пакет         установить сборку Homebrew для Intel Mac в песочницу\n"
-            "  macload --setup              установить базовый набор (bash, ls, cat...)\n"
-            "  macload                      открыть bash (при первом запуске — предложит установить)\n"
-            "Программу можно указать по имени (macload bash): она ищется в текущей папке и\n"
-            "в папках песочницы /usr/local/bin, /opt/local/bin, /usr/bin, /bin.\n",
+            "vdk %s — Vodka Opens Darwin Kernel Apps: запуск программ macOS на Windows\n\n"
+            "  vdk                    открыть bash (при первом запуске предложит установить)\n"
+            "  vdk программа [арг...] запустить программу macOS (git, curl, bash ...)\n"
+            "  vdk install пакет      установить пакет (сборки Homebrew для Intel Mac)\n"
+            "  vdk setup              установить базовый набор (bash, ls, cat ...)\n"
+            "  vdk update [-y]        проверить обновление и установить (-y — без вопроса)\n"
+            "  vdk channel [dev|stable]  обновляться релизами или сборками для разработки\n"
+            "  vdk info программа     устройство файла, нереализованные функции\n"
+            "  vdk version            версия\n"
+            "  vdk help               эта справка\n\n"
+            "Программа ищется в текущей папке и в песочнице (/usr/local/bin, /opt/local/bin,\n"
+            "/usr/bin, /bin). Если её имя совпадает с командой vdk: vdk -- имя\n"
+            "Команды работают и внутри bash. Старые ключи (--brew, --update ...) пока работают.\n",
             macload_version());
     exit(2);
+}
+
+/* vdk.exe переименовывается из macload.exe: так выглядит файл после обновления
+ * старой версии (она кладёт новый файл под своим именем) */
+static void rename_old_exe(void)
+{
+    wchar_t exe[MAX_PATH], to[MAX_PATH];
+    GetModuleFileNameW(NULL, exe, MAX_PATH);
+    wchar_t *sl = wcsrchr(exe, L'\\');
+    if (!sl || _wcsicmp(sl + 1, L"macload.exe")) return;
+    wcscpy(to, exe);
+    wcscpy(wcsrchr(to, L'\\') + 1, L"vdk.exe");
+    if (MoveFileExW(exe, to, 0))
+        fprintf(stderr, "vdk: программа теперь называется vdk (файл переименован в vdk.exe).\n"
+                        "  Вместо macload пишите vdk: например, vdk update, vdk install git.\n");
+}
+
+/* /usr/bin/vdk в песочнице: команды vdk работают внутри bash */
+static void install_vdk_wrapper(void)
+{
+    wchar_t exe[MAX_PATH], path[MAX_PATH + 32];
+    GetModuleFileNameW(NULL, exe, MAX_PATH);
+    SetEnvironmentVariableW(L"VDK_EXE", exe);
+    const wchar_t *root = posixfs_root();
+    if (!root) return;
+    swprintf(path, MAX_PATH + 32, L"%ls\\usr\\bin", root);
+    CreateDirectoryW(path, NULL);
+    wcscat(path, L"\\vdk");
+    static const char text[] = "#!/bin/sh\nexec \"$VDK_EXE\" \"$@\"\n";
+    HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    if (h != INVALID_HANDLE_VALUE) {
+        char b[64] = "";
+        DWORD n = 0;
+        ReadFile(h, b, sizeof b - 1, &n, NULL);
+        CloseHandle(h);
+        if (n == sizeof text - 1 && !memcmp(b, text, n)) return;
+        SetFileAttributesW(path, FILE_ATTRIBUTE_NORMAL);
+    }
+    h = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return;
+    DWORD w;
+    WriteFile(h, text, sizeof text - 1, &w, NULL);
+    CloseHandle(h);
 }
 
 
@@ -274,25 +316,41 @@ int main(void)
     LocalFree(wargv);
 
     update_cleanup();
+    /* --version по-старому: «macload X» — так её читает --update у версий до 0.0.6 */
     if (argc >= 2 && !strcmp(argv[1], "--version")) { printf("macload %s\n", macload_version_full()); return 0; }
-    if (argc >= 2 && !strcmp(argv[1], "--channel")) return update_channel(argc >= 3 ? argv[2] : NULL);
+    if (argc >= 2 && !strcmp(argv[1], "version")) { printf("vdk %s\n", macload_version_full()); return 0; }
+    if (argc >= 2 && (!strcmp(argv[1], "help") || !strcmp(argv[1], "--help") || !strcmp(argv[1], "-h"))) usage();
+    rename_old_exe();
+    if (argc >= 2 && (!strcmp(argv[1], "--channel") || !strcmp(argv[1], "channel")))
+        return update_channel(argc >= 3 ? argv[2] : NULL);
     if (argc >= 2 && !strcmp(argv[1], "--check-update")) return update_check();
+    if (argc >= 2 && !strcmp(argv[1], "update"))
+        return update_install(argc >= 3 && !strcmp(argv[2], "-y"));
     if (!posixfs_root_safe()) {
         char *r = posixfs_root() ? w_to_u8(posixfs_root()) : "?";
-        fprintf(stderr, "macload: папка песочницы %s накрывает диск или папки Windows.\n"
+        fprintf(stderr, "vdk: папка песочницы %s накрывает диск или папки Windows.\n"
                         "  Укажите в MACLOAD_ROOT отдельную папку, например C:\\macload-root.\n", r);
         return 1;
     }
-    if (!GetEnvironmentVariableW(L"MACLOAD_CHILD", NULL, 0)) install_sudo();   /* верхний запуск */
-    if (argc >= 3 && !strcmp(argv[1], "--brew")) return brew_install(argv[2]);
-    if (argc >= 2 && !strcmp(argv[1], "--setup")) return brew_setup();
+    if (!GetEnvironmentVariableW(L"MACLOAD_CHILD", NULL, 0)) { install_sudo(); install_vdk_wrapper(); }   /* верхний запуск */
+    if (argc >= 2 && (!strcmp(argv[1], "install") || !strcmp(argv[1], "--brew"))) {
+        if (argc < 3) { fprintf(stderr, "vdk: укажите пакет: vdk install git\n"); return 2; }
+        return brew_install(argv[2]);
+    }
+    if (argc >= 2 && (!strcmp(argv[1], "setup") || !strcmp(argv[1], "--setup"))) return brew_setup();
+    if (argc >= 2 && !strcmp(argv[1], "info")) {                 /* vdk info программа = --dump */
+        if (argc < 3) { fprintf(stderr, "vdk: укажите программу: vdk info git\n"); return 2; }
+        static char *info_argv[4];
+        info_argv[0] = argv[0]; info_argv[1] = "--dump"; info_argv[2] = argv[2];
+        argv = info_argv; argc = 3;
+    }
 
     /* Без аргументов (например, двойной щелчок): открыть bash, а если его ещё нет —
      * предложить поставить базовый набор */
     if (argc == 1) {
         if (!find_program("bash")) {
-            printf("macload %s — запуск программ macOS на Windows.\n\n"
-                   "Программы работают в песочнице (папка root рядом с macload). Внутри неё они\n"
+            printf("vdk %s — запуск программ macOS на Windows.\n\n"
+                   "Программы работают в песочнице (папка root рядом с vdk.exe). Внутри неё они\n"
                    "могут удалять и менять файлы так же, как на Mac: команда вроде rm -rf сотрёт\n"
                    "данные песочницы без возврата. Ответственность за потерянные файлы и данные\n"
                    "программ несёте исключительно вы. Файлы Windows вне песочницы программы\n"
@@ -332,9 +390,9 @@ int main(void)
     if (i >= argc) usage();
     const char *path = find_program(argv[i]);
     if (!path) {
-        fprintf(stderr, "macload: программа «%s» не найдена ни в текущей папке, ни в песочнице\n"
+        fprintf(stderr, "vdk: программа «%s» не найдена ни в текущей папке, ни в песочнице\n"
                         "  (/usr/local/bin, /opt/local/bin, /usr/bin, /bin, ...).\n"
-                        "  Установить её из Homebrew: macload --brew %s\n", argv[i], argv[i]);
+                        "  Установить её из Homebrew: vdk install %s\n", argv[i], argv[i]);
         return 127;
     }
     if (path != argv[i] && !argv0) argv0 = argv[i];     /* argv[0] — как набрали: «bash» */
@@ -373,7 +431,7 @@ int main(void)
      * выделяем весь стек (8 МБ — как на macOS по умолчанию). */
     SIZE_T stack = g_main_image->stacksize ? g_main_image->stacksize : (8u << 20);
     HANDLE t = CreateThread(NULL, vm_base() ? (1u << 20) : stack, run_thread, (LPVOID)(uintptr_t)stack, 0, NULL);
-    if (!t) { fprintf(stderr, "macload: CreateThread: %lu\n", GetLastError()); return 1; }
+    if (!t) { fprintf(stderr, "vdk: CreateThread: %lu\n", GetLastError()); return 1; }
     WaitForSingleObject(t, INFINITE);
     DWORD code = 0;
     GetExitCodeThread(t, &code);

@@ -47,11 +47,11 @@ jobs:
             echo "Сборка для разработки $V build $N, коммит ${GITHUB_SHA::7}. Может работать хуже релизов."
             echo "Development build $V build $N, commit ${GITHUB_SHA::7}. May be less stable than releases."
             echo
-            echo "Установить / Install: macload --channel dev, затем / then macload --update"
+            echo "Установить / Install: vdk channel dev, затем / then vdk update"
             echo
             git log -10 --format='- %s'
           } > notes.md
           gh release delete dev --yes --cleanup-tag || true
           gh release create dev --prerelease --target "$GITHUB_SHA" \
             --title "Dev $V build $N" --notes-file notes.md \
-            "dist/macload-$V.zip" dist/macload.exe
+            "dist/vdk-$V.zip" dist/vdk.exe dist/macload.exe

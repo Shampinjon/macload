@@ -850,11 +850,11 @@ int brew_setup(void)
         g_noclobber = 0;
     }
     if (g_errors) {
-        fprintf(stderr, "macload: базовый набор установился не полностью (ошибок: %d)\n", g_errors);
+        fprintf(stderr, "vdk: базовый набор установился не полностью (ошибок: %d)\n", g_errors);
         return 1;
     }
     if (g_dep_errors)
-        fprintf(stderr, "macload: не установились некоторые зависимости (%d) — часть программ может не запуститься\n",
+        fprintf(stderr, "vdk: не установились некоторые зависимости (%d) — часть программ может не запуститься\n",
                 g_dep_errors);
     printf("Готово. Команда bash: macload bash (или просто macload)\n");
     return 0;
@@ -865,10 +865,10 @@ int brew_install(const char *package)
     g_errors = g_dep_errors = 0;
     install_one(package, NULL, 1);
     if (g_dep_errors)
-        fprintf(stderr, "macload: не установились некоторые зависимости (%d) — программа может не запуститься\n",
+        fprintf(stderr, "vdk: не установились некоторые зависимости (%d) — программа может не запуститься\n",
                 g_dep_errors);
     if (g_errors) {
-        fprintf(stderr, "macload: не всё установилось (ошибок: %d)\n", g_errors);
+        fprintf(stderr, "vdk: не всё установилось (ошибок: %d)\n", g_errors);
         return 1;
     }
     printf("Готово. Программы пакета запускаются по имени: macload <имя>\n");

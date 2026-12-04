@@ -522,7 +522,7 @@ void *tlv_lookup(tlv_desc *d)
     if (!b) {
         size_t sz = tlv_images[d->key].size ? tlv_images[d->key].size : 1;
         b = ml_memalign(tlv_images[d->key].align, sz);
-        if (!b) { fprintf(stderr, "macload: нет памяти под TLS\n"); macload_exit_process(134); }
+        if (!b) { fprintf(stderr, "vdk: нет памяти под TLS\n"); macload_exit_process(134); }
         memcpy(b, tlv_images[d->key].tmpl, tlv_images[d->key].size);
         tlv_blocks[d->key] = b;
     }
@@ -539,7 +539,7 @@ void tlv_thread_exit(void)
 
 SYSV static void m_tlv_bootstrap(void)
 {
-    fprintf(stderr, "macload: TLS-переменная не инициализирована загрузчиком\n");
+    fprintf(stderr, "vdk: TLS-переменная не инициализирована загрузчиком\n");
     macload_exit_process(134);
 }
 

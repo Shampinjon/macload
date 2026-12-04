@@ -762,7 +762,7 @@ int fs_may_modify(const wchar_t *w, int how)
     if (!(how & FSM_QUIET) && !warned) {
         warned = 1;
         char *u = w_to_u8(n ? full : w);
-        fprintf(stderr, "macload: вне песочницы файлы можно только читать; изменение запрещено: %s\n", u);
+        fprintf(stderr, "vdk: вне песочницы файлы можно только читать; изменение запрещено: %s\n", u);
         free(u);
     }
     return 0;

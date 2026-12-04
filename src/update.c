@@ -36,7 +36,8 @@
 #define RELEASES_URL "https://api.github.com/repos/Shampinjon/macload/releases?per_page=30"
 #define SITE_URL     "https://github.com/Shampinjon/macload"   /* лента релизов и прямые ссылки */
 #define DEV_URL      "https://api.github.com/repos/Shampinjon/macload/releases/tags/dev"
-#define ASSET_NAME   "macload.exe"
+#define ASSET_NAME   "vdk.exe"
+#define ASSET_OLD    "macload.exe"       /* имя файла в релизах до переименования */
 
 #ifndef MACLOAD_BUILD
 #define MACLOAD_BUILD ""          /* номер сборки dev (GitHub Actions); пусто — обычная сборка */
@@ -266,13 +267,13 @@ long http_request(const wchar_t *url, const wchar_t *headers, int follow,
     uc.lpszHostName = host;   uc.dwHostNameLength = 256;
     uc.lpszUrlPath = path;    uc.dwUrlPathLength = 2048;
     uc.lpszExtraInfo = extra; uc.dwExtraInfoLength = 2048;
-    if (!WinHttpCrackUrl(url, 0, 0, &uc)) { fprintf(stderr, "macload: неверный адрес %ls\n", url); return -1; }
+    if (!WinHttpCrackUrl(url, 0, 0, &uc)) { fprintf(stderr, "vdk: неверный адрес %ls\n", url); return -1; }
     wcscat(path, extra);
 
     long rc = -1;
     HINTERNET ses = NULL, con = NULL, req = NULL;
     wchar_t agent[64];
-    swprintf(agent, 64, L"macload/%hs", MACLOAD_VERSION);
+    swprintf(agent, 64, L"vdk/%hs", MACLOAD_VERSION);
     /* AUTOMATIC_PROXY (Windows 8.1+) учитывает системный прокси; иначе — по старинке */
     ses = WinHttpOpen(agent, 4 /* WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY */, NULL, NULL, 0);
     if (!ses) ses = WinHttpOpen(agent, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, NULL, NULL, 0);
@@ -317,7 +318,7 @@ long http_request(const wchar_t *url, const wchar_t *headers, int follow,
     goto done;
 
 fail:
-    fprintf(stderr, "macload: ошибка сети (WinHTTP %lu)\n", GetLastError());
+    fprintf(stderr, "vdk: ошибка сети (WinHTTP %lu)\n", GetLastError());
 done:
     if (req) WinHttpCloseHandle(req);
     if (con) WinHttpCloseHandle(con);
@@ -384,11 +385,11 @@ static void explain_api_error(long status, const char *body)
     if ((status == 403 || status == 429) && g_rl_remaining == 0 && g_rl_reset > 0) {
         __time64_t r = g_rl_reset;
         struct tm *lt = _localtime64(&r);
-        fprintf(stderr, "macload: исчерпан лимит запросов к API GitHub (без входа — 60 в час на IP-адрес,\n"
+        fprintf(stderr, "vdk: исчерпан лимит запросов к API GitHub (без входа — 60 в час на IP-адрес,\n"
                         "         общий для всех устройств за этим адресом). Сброс в %02d:%02d.\n",
                 lt ? lt->tm_hour : 0, lt ? lt->tm_min : 0);
     } else {
-        fprintf(stderr, "macload: API GitHub ответил HTTP %ld%s%s\n", status, msg ? ": " : "", msg ? msg : "");
+        fprintf(stderr, "vdk: API GitHub ответил HTTP %ld%s%s\n", status, msg ? ": " : "", msg ? msg : "");
     }
 }
 
@@ -400,7 +401,7 @@ static void take_asset(release_info *ri, const jval *r)
     jval *assets = j_get(r, "assets");
     for (int k = 0; assets && assets->t == J_ARR && k < assets->n; k++) {
         const char *an = j_str(assets->items[k], "name");
-        if (an && !_stricmp(an, ASSET_NAME)) {
+        if (an && (!_stricmp(an, ASSET_NAME) || (!ri->url && !_stricmp(an, ASSET_OLD)))) {
             ri->url = j_str(assets->items[k], "browser_download_url");
             ri->digest = j_str(assets->items[k], "digest");
             jval *sz = j_get(assets->items[k], "size");
@@ -417,11 +418,11 @@ static int find_dev(release_info *ri)
     char *json; size_t len;
     long st = http_get(url, &json, &len);
     if (st < 0) return -1;
-    if (st == 404) { fprintf(stderr, "macload: сборок для разработки пока нет\n"); return -1; }
+    if (st == 404) { fprintf(stderr, "vdk: сборок для разработки пока нет\n"); return -1; }
     if (st != 200) { explain_api_error(st, json); return -1; }
     const char *p = json;
     jval *r = j_value(&p, 0);
-    if (!r || r->t != J_OBJ) { fprintf(stderr, "macload: не удалось разобрать ответ GitHub\n"); return -1; }
+    if (!r || r->t != J_OBJ) { fprintf(stderr, "vdk: не удалось разобрать ответ GitHub\n"); return -1; }
     memset(ri, 0, sizeof *ri);
     ri->tag = j_str(r, "tag_name");
     ri->name = j_str(r, "name");
@@ -429,7 +430,7 @@ static int find_dev(release_info *ri)
     ri->page = j_str(r, "html_url");
     const char *b = ri->name ? strstr(ri->name, "build ") : NULL;
     ri->build = b ? atoi(b + 6) : 0;
-    if (ri->build <= 0) { fprintf(stderr, "macload: у сборки для разработки нет номера в названии\n"); return -1; }
+    if (ri->build <= 0) { fprintf(stderr, "vdk: у сборки для разработки нет номера в названии\n"); return -1; }
     parse_ver(ri->name ? ri->name : "", ri->ver);
     take_asset(ri, r);
     return 0;
@@ -447,7 +448,7 @@ static int find_latest_api(release_info *ri)
     if (st != 200) { explain_api_error(st, json); return -1; }
     const char *p = json;
     jval *root = j_value(&p, 0);
-    if (!root || root->t != J_ARR) { fprintf(stderr, "macload: не удалось разобрать ответ GitHub\n"); return -1; }
+    if (!root || root->t != J_ARR) { fprintf(stderr, "vdk: не удалось разобрать ответ GitHub\n"); return -1; }
 
     memset(ri, 0, sizeof *ri);
     int found = 0;
@@ -467,7 +468,7 @@ static int find_latest_api(release_info *ri)
         ri->page = j_str(r, "html_url");
         take_asset(ri, r);
     }
-    if (!found) { fprintf(stderr, "macload: в репозитории нет релизов с версией в теге\n"); return -1; }
+    if (!found) { fprintf(stderr, "vdk: в репозитории нет релизов с версией в теге\n"); return -1; }
     return 0;
 }
 
@@ -489,7 +490,7 @@ static int find_latest_feed(release_info *ri)
     char *xml; size_t len;
     long st = http_get(wfeed, &xml, &len);
     if (st < 0) return -1;
-    if (st != 200) { fprintf(stderr, "macload: лента релизов ответила HTTP %ld\n", st); return -1; }
+    if (st != 200) { fprintf(stderr, "vdk: лента релизов ответила HTTP %ld\n", st); return -1; }
 
     memset(ri, 0, sizeof *ri);
     int found = 0;
@@ -507,7 +508,7 @@ static int find_latest_feed(release_info *ri)
         memcpy(ri->ver, v, sizeof v);
         strcpy(tag, cand);
     }
-    if (!found) { fprintf(stderr, "macload: в ленте нет релизов с версией в теге\n"); return -1; }
+    if (!found) { fprintf(stderr, "vdk: в ленте нет релизов с версией в теге\n"); return -1; }
     snprintf(page, sizeof page, "%s/releases/tag/%s", site, tag);
     snprintf(url, sizeof url, "%s/releases/download/%s/%s", site, tag, ASSET_NAME);
     ri->tag = tag;
@@ -520,7 +521,7 @@ static int find_latest_feed(release_info *ri)
 static int find_latest(release_info *ri)
 {
     if (find_latest_api(ri) == 0) return 0;
-    fprintf(stderr, "macload: пробую запасной путь — ленту релизов на github.com (без контрольной суммы)\n");
+    fprintf(stderr, "vdk: пробую запасной путь — ленту релизов на github.com (без контрольной суммы)\n");
     return find_latest_feed(ri);
 }
 
@@ -604,6 +605,8 @@ void update_cleanup(void)
     wchar_t exe[MAX_PATH], n[MAX_PATH + 8], o[MAX_PATH + 8];
     self_paths(exe, n, o);
     DeleteFileW(o);     /* остаток прошлого обновления; если файла нет — ничего страшного */
+    wchar_t *sl = wcsrchr(exe, L'\\');
+    if (sl) { wcscpy(sl + 1, L"macload.exe.old"); DeleteFileW(exe); }
 }
 
 /* ------------------------------------------------------------------ */
@@ -614,7 +617,7 @@ static void channel_file(wchar_t *p)
 {
     GetModuleFileNameW(NULL, p, MAX_PATH);
     wchar_t *s = wcsrchr(p, L'\\');
-    wcscpy(s ? s + 1 : p, L"macload.channel");
+    wcscpy(s ? s + 1 : p, L"vdk.channel");
 }
 
 /* 1 — dev, 0 — stable */
@@ -623,6 +626,10 @@ static int channel_dev(void)
     wchar_t p[MAX_PATH + 32];
     channel_file(p);
     FILE *f = _wfopen(p, L"r");
+    if (!f) {                                     /* файл до переименования проекта */
+        wchar_t *sl = wcsrchr(p, L'\\');
+        if (sl) { wcscpy(sl + 1, L"macload.channel"); f = _wfopen(p, L"r"); }
+    }
     if (f) {
         char b[32] = "";
         if (!fgets(b, sizeof b, f)) b[0] = 0;
@@ -637,24 +644,24 @@ int update_channel(const char *arg)
 {
     if (!arg) {
         printf("Канал обновлений: %s\n", channel_dev() ? "dev (сборки для разработки)" : "stable (релизы)");
-        printf("Сменить: macload --channel dev  или  macload --channel stable\n");
+        printf("Сменить: vdk channel dev  или  vdk channel stable\n");
         return 0;
     }
     if (strcmp(arg, "dev") && strcmp(arg, "stable")) {
-        fprintf(stderr, "macload: канал — dev или stable\n");
+        fprintf(stderr, "vdk: канал — dev или stable\n");
         return 1;
     }
     wchar_t p[MAX_PATH + 32];
     channel_file(p);
     FILE *f = _wfopen(p, L"w");
-    if (!f) { fprintf(stderr, "macload: не удалось записать macload.channel рядом с macload.exe\n"); return 1; }
+    if (!f) { fprintf(stderr, "vdk: не удалось записать vdk.channel рядом с vdk.exe\n"); return 1; }
     fprintf(f, "%s\n", arg);
     fclose(f);
     if (!strcmp(arg, "dev"))
         printf("Канал обновлений: dev. Сборки для разработки выходят при каждом изменении и могут\n"
-               "работать хуже релизов. Проверить: macload --check-update, установить: macload --update\n");
+               "работать хуже релизов. Установить: vdk update\n");
     else
-        printf("Канал обновлений: stable (релизы). Установить последний релиз: macload --update\n");
+        printf("Канал обновлений: stable (релизы). Установить последний релиз: vdk update\n");
     return 0;
 }
 
@@ -687,7 +694,7 @@ int update_check(void)
     print_release(&ri);
     if (!ri.url) printf("В релизе нет файла %s — обновить автоматически не получится, скачайте архив: %s\n",
                         ASSET_NAME, ri.page ? ri.page : "");
-    else printf("Установить: macload --update\n");
+    else printf("Установить: vdk update\n");
     if (ri.from_feed) printf("(API GitHub недоступен, данные из ленты релизов: без описания и контрольной суммы)\n");
     return 0;
 }
@@ -699,7 +706,7 @@ int update_install(int assume_yes)
     if (r <= 0) return r < 0;
     print_release(&ri);
     if (!ri.url) {
-        fprintf(stderr, "macload: в релизе %s нет файла %s — скачайте архив вручную: %s\n",
+        fprintf(stderr, "vdk: в релизе %s нет файла %s — скачайте архив вручную: %s\n",
                 ri.tag, ASSET_NAME, ri.page ? ri.page : "");
         return 1;
     }
@@ -712,24 +719,24 @@ int update_install(int assume_yes)
     long st = http_get(wurl, &data, &len);
     if (st < 0) return 1;
     if (st == 404) {
-        fprintf(stderr, "macload: в релизе %s нет файла %s — скачайте архив вручную: %s\n",
+        fprintf(stderr, "vdk: в релизе %s нет файла %s — скачайте архив вручную: %s\n",
                 ri.tag, ASSET_NAME, ri.page ? ri.page : "");
         return 1;
     }
-    if (st != 200) { fprintf(stderr, "macload: скачивание не удалось: HTTP %ld\n", st); return 1; }
+    if (st != 200) { fprintf(stderr, "vdk: скачивание не удалось: HTTP %ld\n", st); return 1; }
 
     if (len < 2 || data[0] != 'M' || data[1] != 'Z') {
-        fprintf(stderr, "macload: скачанный файл — не программа Windows, обновление отменено\n");
+        fprintf(stderr, "vdk: скачанный файл — не программа Windows, обновление отменено\n");
         return 1;
     }
     if (ri.size && (long long)len != ri.size) {
-        fprintf(stderr, "macload: размер не совпал (%zu вместо %lld), обновление отменено\n", len, ri.size);
+        fprintf(stderr, "vdk: размер не совпал (%zu вместо %lld), обновление отменено\n", len, ri.size);
         return 1;
     }
     char hex[65];
     if (ri.digest && !strncmp(ri.digest, "sha256:", 7)) {
         if (sha256_hex(data, len, hex) < 0 || _stricmp(hex, ri.digest + 7)) {
-            fprintf(stderr, "macload: контрольная сумма SHA-256 не совпала, обновление отменено\n");
+            fprintf(stderr, "vdk: контрольная сумма SHA-256 не совпала, обновление отменено\n");
             return 1;
         }
         printf("SHA-256 совпадает: %.16s…\n", hex);
@@ -745,7 +752,7 @@ int update_install(int assume_yes)
     if (f == INVALID_HANDLE_VALUE || !WriteFile(f, data, (DWORD)len, &w, NULL) || w != len) {
         if (f != INVALID_HANDLE_VALUE) CloseHandle(f);
         DeleteFileW(newp);
-        fprintf(stderr, "macload: не удалось записать файл рядом с macload.exe (ошибка %lu).\n"
+        fprintf(stderr, "vdk: не удалось записать файл рядом с vdk.exe (ошибка %lu).\n"
                         "Если программа лежит в Program Files — запустите обновление от имени администратора.\n",
                 GetLastError());
         return 1;
@@ -755,28 +762,28 @@ int update_install(int assume_yes)
     /* Пробный запуск: новая версия должна назвать себя ожидаемым номером */
     char out[256], want[64];
     int nv[3];
-    int ok = probe_version(newp, out, sizeof out) == 0 && !strncmp(out, "macload ", 8) && parse_ver(out + 8, nv);
+    int ok = probe_version(newp, out, sizeof out) == 0 && (!strncmp(out, "macload ", 8) || !strncmp(out, "vdk ", 4)) && parse_ver(out + (out[0] == 'v' ? 4 : 8), nv);
     if (ok && ri.build) {
         snprintf(want, sizeof want, " build %d", ri.build);
         ok = strstr(out, want) != NULL;
     } else if (ok) ok = !cmp_ver(nv, ri.ver);
     if (!ok) {
         DeleteFileW(newp);
-        fprintf(stderr, "macload: новая версия не прошла пробный запуск, обновление отменено\n");
+        fprintf(stderr, "vdk: новая версия не прошла пробный запуск, обновление отменено\n");
         return 1;
     }
 
     DeleteFileW(oldp);
     if (!MoveFileExW(exe, oldp, MOVEFILE_REPLACE_EXISTING)) {
         DeleteFileW(newp);
-        fprintf(stderr, "macload: не удалось переименовать текущий файл (ошибка %lu)\n", GetLastError());
+        fprintf(stderr, "vdk: не удалось переименовать текущий файл (ошибка %lu)\n", GetLastError());
         return 1;
     }
     if (!MoveFileExW(newp, exe, 0)) {
         DWORD e = GetLastError();
         MoveFileExW(oldp, exe, 0);     /* откат */
         DeleteFileW(newp);
-        fprintf(stderr, "macload: не удалось установить новый файл (ошибка %lu), оставлена старая версия\n", e);
+        fprintf(stderr, "vdk: не удалось установить новый файл (ошибка %lu), оставлена старая версия\n", e);
         return 1;
     }
     size_t ol = strcspn(out, "\r\n");

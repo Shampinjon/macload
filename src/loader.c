@@ -119,7 +119,7 @@ static int select_slice(macho_image *img)
             return 0;
         }
     }
-    fprintf(stderr, "macload: в универсальном бинарнике нет среза x86_64\n");
+    fprintf(stderr, "vdk: в универсальном бинарнике нет среза x86_64\n");
     return -1;
 }
 
@@ -146,7 +146,7 @@ int macho_parse_w(macho_image *img, const wchar_t *wpath)
     if (!GetFullPathNameW(wpath, MAX_PATH * 2, full, NULL)) wcscpy(full, wpath);
     img->path_w = _wcsdup(full);
     FILE *f = _wfopen(full, L"rb");
-    if (!f) { char *u = w_to_u8(full); fprintf(stderr, "macload: не открыть %s\n", u); free(u); return -1; }
+    if (!f) { char *u = w_to_u8(full); fprintf(stderr, "vdk: не открыть %s\n", u); free(u); return -1; }
     fseek(f, 0, SEEK_END);
     long long sz = _ftelli64(f);
     fseek(f, 0, SEEK_SET);
@@ -154,7 +154,7 @@ int macho_parse_w(macho_image *img, const wchar_t *wpath)
     img->file_size = sz;
     if (!img->file_alloc || fread(img->file_alloc, 1, sz, f) != (size_t)sz) {
         fclose(f);
-        fprintf(stderr, "macload: ошибка чтения\n");
+        fprintf(stderr, "vdk: ошибка чтения\n");
         return -1;
     }
     fclose(f);
@@ -163,16 +163,16 @@ int macho_parse_w(macho_image *img, const wchar_t *wpath)
 
     const struct mach_header_64 *h = (const void *)img->file;
     if (img->file_size < sizeof(*h) || h->magic != MH_MAGIC_64) {
-        fprintf(stderr, "macload: не 64-битный Mach-O\n");
+        fprintf(stderr, "vdk: не 64-битный Mach-O\n");
         return -1;
     }
     if (h->cputype != CPU_TYPE_X86_64) {
-        fprintf(stderr, "macload: поддерживается только x86_64 (cputype=0x%x)%s\n",
+        fprintf(stderr, "vdk: поддерживается только x86_64 (cputype=0x%x)%s\n",
                 h->cputype, h->cputype == CPU_TYPE_ARM64 ? " — это arm64, нужен эмулятор CPU" : "");
         return -1;
     }
     if (h->filetype != MH_EXECUTE && h->filetype != MH_DYLIB && h->filetype != MH_BUNDLE) {
-        fprintf(stderr, "macload: поддерживаются исполняемые файлы и библиотеки (filetype=%u)\n", h->filetype);
+        fprintf(stderr, "vdk: поддерживаются исполняемые файлы и библиотеки (filetype=%u)\n", h->filetype);
         return -1;
     }
     if (sizeof(*h) + h->sizeofcmds > img->file_size) return -1;
@@ -185,7 +185,7 @@ int macho_parse_w(macho_image *img, const wchar_t *wpath)
     for (uint32_t i = 0; i < h->ncmds; i++) {
         const struct load_command *lc = (const void *)p;
         if (p + sizeof(*lc) > end || lc->cmdsize < sizeof(*lc) || p + lc->cmdsize > end) {
-            fprintf(stderr, "macload: битая load command #%u\n", i);
+            fprintf(stderr, "vdk: битая load command #%u\n", i);
             return -1;
         }
         switch (lc->cmd) {
@@ -200,7 +200,7 @@ int macho_parse_w(macho_image *img, const wchar_t *wpath)
             s->nsects = sc->nsects;
             s->sects = (const struct section_64 *)(sc + 1);
             if (s->fileoff + s->filesize > img->file_size) {
-                fprintf(stderr, "macload: сегмент %s выходит за файл\n", s->name);
+                fprintf(stderr, "vdk: сегмент %s выходит за файл\n", s->name);
                 return -1;
             }
             if (s->fileoff == 0 && s->filesize > 0) img->text_vmaddr = s->vmaddr;
@@ -215,7 +215,7 @@ int macho_parse_w(macho_image *img, const wchar_t *wpath)
             /* номер библиотеки в привязках — порядковый номер среди всех этих команд */
             const struct dylib_command *dc = (const void *)lc;
             if (img->ndylibs >= MAX_DYLIBS || dc->name_offset >= lc->cmdsize) {
-                fprintf(stderr, "macload: слишком много библиотек или битая команда\n");
+                fprintf(stderr, "vdk: слишком много библиотек или битая команда\n");
                 return -1;
             }
             img->dylib_cmd[img->ndylibs] = lc->cmd;
@@ -262,13 +262,13 @@ int macho_parse_w(macho_image *img, const wchar_t *wpath)
         case LC_SYMTAB:
             img->symtab = (const void *)lc; break;
         case LC_UNIXTHREAD:
-            fprintf(stderr, "macload: LC_UNIXTHREAD (старые бинарники без LC_MAIN) не поддерживается\n");
+            fprintf(stderr, "vdk: LC_UNIXTHREAD (старые бинарники без LC_MAIN) не поддерживается\n");
             return -1;
         }
         p += lc->cmdsize;
     }
-    if (h->filetype == MH_EXECUTE && !img->has_main) { fprintf(stderr, "macload: нет LC_MAIN\n"); return -1; }
-    if (img->vm_lo >= img->vm_hi) { fprintf(stderr, "macload: нет сегментов\n"); return -1; }
+    if (h->filetype == MH_EXECUTE && !img->has_main) { fprintf(stderr, "vdk: нет LC_MAIN\n"); return -1; }
+    if (img->vm_lo >= img->vm_hi) { fprintf(stderr, "vdk: нет сегментов\n"); return -1; }
     return 0;
 }
 
@@ -293,7 +293,7 @@ int macho_map(macho_image *img)
     if (!img->base)
         img->base = vm_alloc(size, PAGE_READWRITE);
     if (!img->base) {
-        fprintf(stderr, "macload: VirtualAlloc(%zu) не удался: %lu\n", size, GetLastError());
+        fprintf(stderr, "vdk: VirtualAlloc(%zu) не удался: %lu\n", size, GetLastError());
         return -1;
     }
     img->slide = (int64_t)((uintptr_t)img->base - img->vm_lo);
@@ -324,7 +324,7 @@ int macho_map(macho_image *img)
 static __attribute__((noreturn)) void missing_called(const char *name)
 {
     fflush(stdout);
-    fprintf(stderr, "macload: вызвана нереализованная функция %s\n", name);
+    fprintf(stderr, "vdk: вызвана нереализованная функция %s\n", name);
     fflush(stderr);
     exit_signal(6);
 }
@@ -388,7 +388,7 @@ static int walk_rebase(macho_image *img, const fixup_ops *ops)
     int seg = 0; uint64_t off = 0, vm;
 
 #define DO_REBASE() do { \
-        if (seg_slot(img, seg, off, &vm) < 0) { fprintf(stderr, "macload: rebase вне сегмента\n"); return -1; } \
+        if (seg_slot(img, seg, off, &vm) < 0) { fprintf(stderr, "vdk: rebase вне сегмента\n"); return -1; } \
         ops->rebase(img, vm, *(uint64_t *)host(img, vm), 0, ops->ctx); \
     } while (0)
 
@@ -397,7 +397,7 @@ static int walk_rebase(macho_image *img, const fixup_ops *ops)
         switch (op) {
         case REBASE_OPCODE_DONE: return 0;
         case REBASE_OPCODE_SET_TYPE_IMM:
-            if (imm != REBASE_TYPE_POINTER) { fprintf(stderr, "macload: rebase type %d\n", imm); return -1; }
+            if (imm != REBASE_TYPE_POINTER) { fprintf(stderr, "vdk: rebase type %d\n", imm); return -1; }
             break;
         case REBASE_OPCODE_SET_SEGMENT_AND_OFFSET_ULEB: seg = imm; off = read_uleb(&p, end); break;
         case REBASE_OPCODE_ADD_ADDR_ULEB:          off += read_uleb(&p, end); break;
@@ -418,7 +418,7 @@ static int walk_rebase(macho_image *img, const fixup_ops *ops)
             break;
         }
         default:
-            fprintf(stderr, "macload: неизвестный rebase opcode 0x%02x\n", op);
+            fprintf(stderr, "vdk: неизвестный rebase opcode 0x%02x\n", op);
             return -1;
         }
     }
@@ -435,7 +435,7 @@ static int walk_bind(macho_image *img, uint32_t foff, uint32_t fsize, int kind, 
     const char *sym = NULL;
 
 #define DO_BIND() do { \
-        if (!sym || seg_slot(img, seg, off, &vm) < 0) { fprintf(stderr, "macload: bind вне сегмента\n"); return -1; } \
+        if (!sym || seg_slot(img, seg, off, &vm) < 0) { fprintf(stderr, "vdk: bind вне сегмента\n"); return -1; } \
         ops->bind(img, vm, sym, addend, ord, kind, weak_imp, ops->ctx); \
     } while (0)
 
@@ -469,7 +469,7 @@ static int walk_bind(macho_image *img, uint32_t foff, uint32_t fsize, int kind, 
             break;
         }
         default:
-            fprintf(stderr, "macload: неподдерживаемый bind opcode 0x%02x\n", op);
+            fprintf(stderr, "vdk: неподдерживаемый bind opcode 0x%02x\n", op);
             return -1;
         }
     }
@@ -484,7 +484,7 @@ static int walk_chained(macho_image *img, const fixup_ops *ops)
     const uint8_t *data = img->file + lc->dataoff;
     const struct dyld_chained_fixups_header *h = (const void *)data;
 
-    if (h->symbols_format != 0) { fprintf(stderr, "macload: сжатая таблица символов не поддерживается\n"); return -1; }
+    if (h->symbols_format != 0) { fprintf(stderr, "vdk: сжатая таблица символов не поддерживается\n"); return -1; }
 
     /* Таблица импортов: номер -> (имя, addend) */
     const char *symbols = (const char *)data + h->symbols_offset;
@@ -515,7 +515,7 @@ static int walk_chained(macho_image *img, const fixup_ops *ops)
             break;
         }
         default:
-            fprintf(stderr, "macload: imports_format %u\n", h->imports_format);
+            fprintf(stderr, "vdk: imports_format %u\n", h->imports_format);
             return -1;
         }
         names[i] = symbols + name_off;
@@ -529,17 +529,17 @@ static int walk_chained(macho_image *img, const fixup_ops *ops)
             (const void *)((const uint8_t *)si + si->seg_info_offset[s]);
         uint16_t fmt = ss->pointer_format;
         if (fmt != DYLD_CHAINED_PTR_64 && fmt != DYLD_CHAINED_PTR_64_OFFSET) {
-            fprintf(stderr, "macload: pointer_format %u не поддерживается\n", fmt);
+            fprintf(stderr, "vdk: pointer_format %u не поддерживается\n", fmt);
             return -1;
         }
         for (uint16_t pg = 0; pg < ss->page_count; pg++) {
             uint16_t start = ss->page_start[pg];
             if (start == DYLD_CHAINED_PTR_START_NONE) continue;
-            if (start & DYLD_CHAINED_PTR_START_MULTI) { fprintf(stderr, "macload: START_MULTI\n"); return -1; }
+            if (start & DYLD_CHAINED_PTR_START_MULTI) { fprintf(stderr, "vdk: START_MULTI\n"); return -1; }
             uint64_t vm = img->text_vmaddr + ss->segment_offset + (uint64_t)pg * ss->page_size + start;
             for (;;) {
                 uint64_t *slot = host(img, vm);
-                if (!slot) { fprintf(stderr, "macload: цепочка вне образа\n"); return -1; }
+                if (!slot) { fprintf(stderr, "vdk: цепочка вне образа\n"); return -1; }
                 uint64_t raw = *slot;
                 uint32_t next = (raw >> 51) & 0xFFF;
                 if (raw >> 63) {                       /* bind */
@@ -573,7 +573,7 @@ static int walk_fixups(macho_image *img, const fixup_ops *ops)
         if (walk_bind(img, di->weak_bind_off, di->weak_bind_size, BIND_WEAK, ops) < 0) return -1;
         return 0;
     }
-    fprintf(stderr, "macload: нет информации о фиксапах\n");
+    fprintf(stderr, "vdk: нет информации о фиксапах\n");
     return -1;
 }
 
@@ -642,7 +642,7 @@ int macho_protect(macho_image *img)
         else w = PAGE_NOACCESS;
         DWORD old;
         if (s->vmsize && !VirtualProtect(host(img, s->vmaddr), s->vmsize, w, &old)) {
-            fprintf(stderr, "macload: VirtualProtect(%s) не удался: %lu\n", s->name, GetLastError());
+            fprintf(stderr, "vdk: VirtualProtect(%s) не удался: %lu\n", s->name, GetLastError());
             return -1;
         }
     }

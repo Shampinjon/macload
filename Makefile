@@ -21,7 +21,7 @@ OBJCOPY ?= x86_64-w64-mingw32-objcopy
 OBJS = $(patsubst src/%.c,$(B)/obj/%.o,$(CSRC)) $(B)/obj/thunks.o $(B)/obj/sudo_bin.o
 TESTS = $(basename $(notdir $(wildcard tests/*.c)))
 
-all: $(B)/macload.exe tests
+all: $(B)/vdk.exe tests
 
 # Глобальные переменные наших файлов — в отдельных секциях .mldata/.mlbss:
 # fork() копирует их в потомка (vmem.c). Адрес .exe фиксирован (без ASLR),
@@ -43,7 +43,7 @@ $(B)/sudo_bin.c: $(B)/sudo.macho tools/bin2c.sh
 $(B)/obj/sudo_bin.o: $(B)/sudo_bin.c | $(B)/obj
 	$(WINCC) -c -o $@ $<
 
-$(B)/macload.exe: $(OBJS) | $(B)
+$(B)/vdk.exe: $(OBJS) | $(B)
 	$(WINCC) -o $@ $(OBJS) $(WINLIBS) -Wl,--disable-dynamicbase,--disable-high-entropy-va
 
 TBD_SRC = src/libsystem.c src/pthread.c src/libc_extra.c src/posixfs.c src/dyld.c src/process.c \

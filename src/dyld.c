@@ -302,7 +302,7 @@ macho_image *dyld_load_main(const char *path)
 {
     macho_image *im = calloc(1, sizeof *im);
     if (macho_parse(im, path) < 0) return NULL;
-    if (im->hdr->filetype != MH_EXECUTE) { fprintf(stderr, "macload: %s — не программа, а библиотека\n", path); return NULL; }
+    if (im->hdr->filetype != MH_EXECUTE) { fprintf(stderr, "vdk: %s — не программа, а библиотека\n", path); return NULL; }
     if (macho_map(im) < 0) return NULL;
     g_main_image = im;
     *g_tail = im;
@@ -314,7 +314,7 @@ macho_image *dyld_load_main(const char *path)
         wchar_t *w = find_dylib(name, im);
         if (!w) {
             if (im->dylib_cmd[i] == LC_LOAD_WEAK_DYLIB) continue;
-            fprintf(stderr, "macload: Library not loaded: %s\n"
+            fprintf(stderr, "vdk: Library not loaded: %s\n"
                             "  Положите библиотеку рядом с программой или в песочницу macload по её пути\n"
                             "  (абсолютный путь /x/y.dylib -> папка root\\x\\y.dylib), либо укажите DYLD_LIBRARY_PATH.\n", name);
             if (dyld_alias_package(name))
@@ -323,7 +323,7 @@ macho_image *dyld_load_main(const char *path)
         }
         macho_image *dep = load_image(w, im, 1, 1);
         free(w);
-        if (!dep) { fprintf(stderr, "macload: %s\n", g_load_error); return NULL; }
+        if (!dep) { fprintf(stderr, "vdk: %s\n", g_load_error); return NULL; }
         im->deps[i] = dep;
     }
     return im;

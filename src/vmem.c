@@ -228,7 +228,7 @@ static void arena_free(void *p)
     hdr_t *h = hdr_of(p);
     if (h->magic == MAGIC_BIG) { h->magic = 0; vm_free(h, h->size + 16); return; }
     if (h->magic != MAGIC_SMALL) {
-        fprintf(stderr, "macload: free() испорченного или чужого блока %p\n", p);
+        fprintf(stderr, "vdk: free() испорченного или чужого блока %p\n", p);
         return;
     }
     int c = class_of(h->size);
