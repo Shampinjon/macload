@@ -27,6 +27,8 @@
 int  *libsys_errno_ptr(void);
 void  libsys_set_errno_from_win32(DWORD err);
 int   libsys_setenv_default(const char *name, const char *value);
+int   libsys_setenv(const char *name, const char *value);
+const char *libsys_getenv(const char *name);
 #define SET_ERRNO(e) (*libsys_errno_ptr() = (e))
 
 #define M_ENOENT   2
@@ -543,15 +545,34 @@ void posixfs_init(void)
     swprintf(home, MAX_PATH + 300, L"%ls", wh);
     free(wh);
     make_dirs(home);
-    /* окружение, которого ждут программы macOS (если пользователь не задал своё) */
-    libsys_setenv_default("HOME", g_home);
-    libsys_setenv_default("TMPDIR", "/tmp/");
+    /* окружение, которого ждут программы macOS (если пользователь не задал своё).
+     * HOME/TMPDIR в стиле Windows (C:\Users\...: их ставят, например, Git for Windows)
+     * программам macOS не годятся — заменяем путями песочницы. */
+    const char *h = libsys_getenv("HOME"), *t = libsys_getenv("TMPDIR");
+    if (!h || h[0] != '/') libsys_setenv("HOME", g_home);
+    if (!t || t[0] != '/') libsys_setenv("TMPDIR", "/tmp/");
     libsys_setenv_default("USER", g_user);
     libsys_setenv_default("LOGNAME", g_user);
     libsys_setenv_default("SHELL", "/bin/bash");
     /* Консоль Windows 10+ понимает последовательности xterm (tty.c включает VT) */
     DWORD cm;
     if (GetConsoleMode(GetStdHandle(STD_OUTPUT_HANDLE), &cm)) libsys_setenv_default("TERM", "xterm-256color");
+}
+
+/* Запуск снаружи песочницы (например, из папки macload): программа начинает
+ * в домашней папке песочницы, как Терминал на Mac. Иначе текущая папка была бы
+ * путём Windows (C:/...), который программы macOS не считают абсолютным.
+ * Возвращает 1, если текущая папка сменилась. */
+int posixfs_enter_sandbox(void)
+{
+    paths_init();
+    wchar_t cwd[MAX_PATH * 4];
+    if (!GetCurrentDirectoryW(MAX_PATH * 4, cwd) || under(cwd, g_root)) return 0;
+    const char *home = libsys_getenv("HOME");
+    wchar_t *w = path_to_win(home && home[0] == '/' ? home : g_home);
+    int ok = SetCurrentDirectoryW(w) != 0;
+    free(w);
+    return ok;
 }
 
 /* Перебор пользователей: только текущий */

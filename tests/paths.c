@@ -59,8 +59,15 @@ int main(void)
     printf("chdir(/opt/local) -> getcwd = %s\n", getcwd(cwd, sizeof cwd));
     chdir(start);
     rmdir("/opt/local");
-    printf("вне песочницы getcwd — путь Windows с '/': %d\n",
-           getcwd(cwd, sizeof cwd) && cwd[1] == ':' && cwd[2] == '/' && !strchr(cwd, '\\'));
+    printf("запуск снаружи -> старт в домашней папке: %d\n", getenv("HOME") && !strcmp(start, getenv("HOME")));
+    /* явный путь Windows по-прежнему принимается, getcwd отдаёт его с '/' */
+    const char *root = getenv("MACLOAD_ROOT");
+    char outside[1100];
+    snprintf(outside, sizeof outside, "%s\\..", root ? root : "");
+    int win_ok = root && chdir(outside) == 0 && getcwd(cwd, sizeof cwd) && cwd[1] == ':' && cwd[2] == '/' &&
+                 !strchr(cwd, '\\');
+    printf("cd в путь Windows снаружи -> getcwd с '/': %d\n", win_ok);
+    chdir(start);
 
     const char *home = getenv("HOME"), *user = getenv("USER");
     struct stat st;

@@ -216,6 +216,7 @@ SYSV static char ***m__NSGetEnviron(void) { return &mac_environ; }
 
 /* Задать переменную, только если её ещё нет (значения по умолчанию для macOS) */
 int libsys_setenv_default(const char *name, const char *value) { return m_setenv(name, value, 0); }
+int libsys_setenv(const char *name, const char *value) { return m_setenv(name, value, 1); }
 
 SYSV static int m_getpid(void) { return (int)GetCurrentProcessId(); }
 SYSV static unsigned m_sleep(unsigned s)

@@ -66,7 +66,8 @@ realpath(/) = /
 chdir(/tmp) -> getcwd = /tmp
 chdir(/) -> getcwd = /
 chdir(/opt/local) -> getcwd = /opt/local
-вне песочницы getcwd — путь Windows с '/': 1
+запуск снаружи -> старт в домашней папке: 1
+cd в путь Windows снаружи -> getcwd с '/': 1
 HOME = /Users/<USER>: 1, TMPDIR = /tmp/
 HOME существует: 1, /Users — каталог: 1
 файл из HOME лежит внутри корня: 1

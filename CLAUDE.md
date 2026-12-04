@@ -61,12 +61,9 @@ packages.macports.org из облачной сессии отвечал 501). С
 владелец у себя. `--brew` проверяется локальным реестром (python-сервер с сохранёнными ответами,
 `MACLOAD_BREW_REGISTRY=http://127.0.0.1:8765`).
 
-**Следующее (начать с этого):** у владельца bash работает, `git clone` падает:
-`could not lock config file C:/Users/.../surrealra1n/.git/config: Invalid argument`.
-Причина: вне песочницы getcwd/realpath отдают путь Windows `C:/...`; git считает его относительным
-(нет ведущего `/`) и в `strbuf_add_absolute_path` клеит cwd + "/" + путь -> `C:/x/C:/x/...`.
-План: показывать диски Windows как `/Volumes/C/...` (как тома на macOS): path_from_win
-C:\x -> /Volumes/C/x, path_to_win /Volumes/C/x -> C:\x; поправить тест paths (строка
-«вне песочницы getcwd — путь Windows»). Затем — сеть (Winsock) для `git clone https://`.
+Ошибка git clone (путь `C:/x/C:/x/...`) исправлена по решению владельца: при запуске снаружи
+песочницы программа стартует в `/Users/<имя>` (posixfs_enter_sandbox; `MACLOAD_KEEP_CWD=1` —
+остаться). Владелец выбрал строгую песочницу: `/Volumes/C` и другие пути к реальным дискам НЕ
+делать. **Следующее: сеть (Winsock) для `git clone https://`.**
 
 Тесты: `make check` (Wine; нужен каталог `/run/user/0`, иначе Wine 9 из Ubuntu падает).

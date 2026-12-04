@@ -223,6 +223,17 @@ int main(void)
     libsys_init();
     install_crash_handler();
 
+    /* Запущены снаружи песочницы — начинаем в домашней папке песочницы. Путь к
+     * программе в argv[0] делаем полным: по относительному она бы себя не нашла. */
+    if (!g_is_child && !getenv("MACLOAD_KEEP_CWD") && posixfs_enter_sandbox()) {
+        LOG("текущая папка — домашняя папка песочницы\n");
+        if (!argv0 && path[0] != '/') {
+            char *full = w_to_u8(g_main_image->path_w);
+            for (char *c = full; *c; c++) if (*c == '\\') *c = '/';
+            argv[i] = full;
+        }
+    }
+
     /* argv программы: путь к ней и её аргументы */
     g_run.argc = argc - i;
     g_run.argv = &argv[i];
