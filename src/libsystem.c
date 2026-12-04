@@ -159,6 +159,14 @@ static void env_init(void)
     }
     mac_environ[n_env] = NULL;
     FreeEnvironmentStringsW(block);
+    /* Без PATH (например, bash его не экспортировал) программы не найдут ни одной команды */
+    int pi_ = -1;
+    for (int i = 0; i < n_env; i++) if (!strncmp(mac_environ[i], "PATH=", 5)) pi_ = i;
+    if (pi_ < 0) {
+        if (n_env + 2 >= cap_env) mac_environ = realloc(mac_environ, (cap_env += 4) * sizeof(char *));
+        mac_environ[n_env++] = strdup("PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin");
+        mac_environ[n_env] = NULL;
+    }
 }
 
 static int env_find(const char *n, size_t nl)
