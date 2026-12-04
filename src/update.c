@@ -410,6 +410,43 @@ static void take_asset(release_info *ri, const jval *r)
     }
 }
 
+/* Запасной путь для dev: Atom-лента (без лимита API). Номер сборки — из названия записи */
+static int find_dev_feed(release_info *ri)
+{
+    static char name[256], page[1024], url[1024];
+    const char *site = env_or("MACLOAD_UPDATE_SITE", SITE_URL);
+    char feed[1024];
+    snprintf(feed, sizeof feed, "%s/releases.atom", site);
+    wchar_t wfeed[1024];
+    to_w(feed, wfeed, 1024);
+    char *xml; size_t len;
+    long st = http_get(wfeed, &xml, &len);
+    if (st < 0) return -1;
+    if (st != 200) { fprintf(stderr, "vdk: лента релизов ответила HTTP %ld\n", st); return -1; }
+    const char *p = strstr(xml, "/releases/tag/dev\"");
+    const char *end = p ? strstr(p, "</entry>") : NULL;
+    const char *t = p ? strstr(p, "<title>") : NULL;
+    if (!t || (end && t > end)) { fprintf(stderr, "vdk: в ленте нет сборки dev\n"); return -1; }
+    t += 7;
+    size_t n = strcspn(t, "<");
+    if (n >= sizeof name) n = sizeof name - 1;
+    memcpy(name, t, n);
+    name[n] = 0;
+    const char *b = strstr(name, "build ");
+    memset(ri, 0, sizeof *ri);
+    ri->build = b ? atoi(b + 6) : 0;
+    if (ri->build <= 0) { fprintf(stderr, "vdk: у сборки для разработки нет номера в названии\n"); return -1; }
+    parse_ver(name, ri->ver);
+    snprintf(page, sizeof page, "%s/releases/tag/dev", site);
+    snprintf(url, sizeof url, "%s/releases/download/dev/%s", site, ASSET_NAME);
+    ri->tag = "dev";
+    ri->name = name;
+    ri->page = page;
+    ri->url = url;
+    ri->from_feed = 1;
+    return 0;
+}
+
 /* Канал dev: пре-релиз с тегом dev, в названии «... build N» */
 static int find_dev(release_info *ri)
 {
@@ -417,9 +454,12 @@ static int find_dev(release_info *ri)
     to_w(env_or("MACLOAD_UPDATE_DEV_URL", DEV_URL), url, 2048);
     char *json; size_t len;
     long st = http_get(url, &json, &len);
-    if (st < 0) return -1;
     if (st == 404) { fprintf(stderr, "vdk: сборок для разработки пока нет\n"); return -1; }
-    if (st != 200) { explain_api_error(st, json); return -1; }
+    if (st < 0 || st != 200) {
+        if (st > 0) explain_api_error(st, json);
+        fprintf(stderr, "vdk: пробую запасной путь — ленту релизов на github.com (без контрольной суммы)\n");
+        return find_dev_feed(ri);
+    }
     const char *p = json;
     jval *r = j_value(&p, 0);
     if (!r || r->t != J_OBJ) { fprintf(stderr, "vdk: не удалось разобрать ответ GitHub\n"); return -1; }
