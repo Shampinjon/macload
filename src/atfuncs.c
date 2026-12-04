@@ -67,10 +67,10 @@ static char *resolve_at(int dirfd, const char *path)
     if (!path) { SET_ERRNO(14); return NULL; }
     if (path[0] == '/' || (path[0] && path[1] == ':') || dirfd == AT_FDCWD) return strdup(path);
     if (!dirfd_is(dirfd)) { SET_ERRNO(_get_osfhandle(dirfd) == -1 ? 9 : 20); return NULL; }
-    char *base = w_to_u8(g_dirpath[dirfd]);
+    /* папка в песочнице даёт путь macOS ("/Users/x"): ".." выше "/" не уйдёт */
+    char *base = path_from_win(g_dirpath[dirfd]);
     char *r = malloc(strlen(base) + strlen(path) + 2);
-    sprintf(r, "%s\\%s", base, path);
-    for (char *p = r + strlen(base); *p; p++) if (*p == '/') *p = '\\';
+    sprintf(r, "%s/%s", base, path);
     free(base);
     return r;
 }

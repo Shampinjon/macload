@@ -143,6 +143,7 @@ static wchar_t *join_w(const wchar_t *base, const char *rest)
     return out;
 }
 
+static const wchar_t *under(const wchar_t *w, const wchar_t *base);
 wchar_t *path_to_win(const char *path)
 {
     if (!path) return NULL;
@@ -151,7 +152,22 @@ wchar_t *path_to_win(const char *path)
     if ((((path[0] | 0x20) >= 'a' && (path[0] | 0x20) <= 'z') && path[1] == ':') ||
         (path[0] == '\\' && path[1] == '\\'))
         return u8_to_w(path);
-    if (path[0] != '/') return u8_to_w(path);          /* относительный */
+    if (path[0] != '/') {                               /* относительный */
+        /* Текущая папка в песочнице — считаем от неё как от пути macOS, тогда
+         * ".." выше "/" не поднимется (иначе "cd .." из "/" выводил наружу) */
+        wchar_t cwd[MAX_PATH * 4];
+        if (path[0] && GetCurrentDirectoryW(MAX_PATH * 4, cwd) && under(cwd, g_root)) {
+            char *pc = path_from_win(cwd);
+            size_t n = strlen(pc) + strlen(path) + 2;
+            char *abs = malloc(n);
+            snprintf(abs, n, "%s/%s", pc, path);
+            free(pc);
+            wchar_t *w = path_to_win(abs);
+            free(abs);
+            return w;
+        }
+        return u8_to_w(path);
+    }
 
     char *n = normalize_abs(path);
     const char *rest;

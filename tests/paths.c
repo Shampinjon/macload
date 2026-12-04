@@ -5,6 +5,7 @@
 #include <errno.h>
 #include <unistd.h>
 #include <sys/stat.h>
+#include <fcntl.h>
 
 static void show_realpath(const char *p)
 {
@@ -88,6 +89,23 @@ int main(void)
     if (f) { fputs("x", f); fclose(f); }
     printf("/../../../../файл остался в корне: %d\n", in_root("macload_escape.txt"));
     unlink("/macload_escape.txt");
+
+    /* относительные пути и cd .. тоже не выходят выше корня */
+    chdir("/");
+    chdir("..");
+    printf("cd .. из / -> getcwd = %s\n", getcwd(cwd, sizeof cwd));
+    chdir("/tmp");
+    f = fopen("../../../macload_escape2.txt", "w");
+    if (f) { fputs("x", f); fclose(f); }
+    printf("../../../файл из /tmp остался в корне: %d\n", in_root("macload_escape2.txt"));
+    unlink("/macload_escape2.txt");
+    int dfd = open("/", O_RDONLY);
+    int ffd = openat(dfd, "../../macload_escape3.txt", O_WRONLY | O_CREAT, 0644);
+    if (ffd >= 0) close(ffd);
+    printf("openat(/, ../../файл) остался в корне: %d\n", in_root("macload_escape3.txt"));
+    unlinkat(dfd, "macload_escape3.txt", 0);
+    close(dfd);
+    chdir(start);
 
     errno = 0;
     int r = stat("/Volumes", &st);

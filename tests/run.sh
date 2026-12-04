@@ -83,6 +83,9 @@ HOME = /Users/<USER>: 1, TMPDIR = /tmp/
 HOME существует: 1, /Users — каталог: 1
 файл из HOME лежит внутри корня: 1
 /../../../../файл остался в корне: 1
+cd .. из / -> getcwd = /
+../../../файл из /tmp остался в корне: 1
+openat(/, ../../файл) остался в корне: 1
 /Volumes нет (реальные диски недоступны): 1
 /dev/null: открылся 1, запись 1"
 for v in paths.macho paths.chained.macho; do
