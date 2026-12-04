@@ -86,10 +86,22 @@ HOME существует: 1, /Users — каталог: 1
 cd .. из / -> getcwd = /
 ../../../файл из /tmp остался в корне: 1
 openat(/, ../../файл) остался в корне: 1
+снаружи: чтение 'не трогать'
+снаружи: unlink -1 (EPERM 1), fopen w 0, open O_WRONLY 0, rename -1, chmod -1, новый файл 0, mkdir -1, access W_OK -1
+снаружи файл цел: 'не трогать', outside2 нет: 1
+внутрь переносить снаружи нельзя, наружу изнутри тоже: 1
+через ссылку из песочницы наружу: запись 0
+mkdir /usr/bin: -1 (EACCES 1), fopen /bin/x: 0, /BIN/x: 0, rmdir /usr: -1, /sbin/x: 0
+/usr/local можно: 0, rmdir /usr/local: -1, /usr/localx: -1
+корень песочницы удалить нельзя: 1, /dev/null пишется: 1
 /Volumes нет (реальные диски недоступны): 1
 /dev/null: открылся 1, запись 1"
 for v in paths.macho paths.chained.macho; do
+    printf 'не трогать' > "$W/outside.txt"; mkdir -p "$W/outdir" "$W/root/usr/local"; rm -f "$W/root/escape"
+    ln -s "$W/outdir" "$W/root/escape"
     out=$(run_mac "$B/tests/$v"); c=$?
+    [ -e "$W/outdir/x.txt" ] && out="$out
+ЗАПИСАНО НАРУЖУ через ссылку"
     [ "$out" == "$exp_paths" ] && [ $c == 0 ] && ok "$v" || { bad "$v (код $c)"; diff <(echo "$exp_paths") <(echo "$out"); cat "$W/err"; }
 done
 

@@ -350,6 +350,7 @@ SYSV static void *m_fopen(const char *path, const char *mode)
     memcpy(m, mode, l); m[l] = 0;
     if (!strchr(m, 'b')) strcat(m, "b");
     wchar_t *wp = path_to_win(path), *wm = u8_to_w(m);
+    if (strpbrk(m, "wa+") && !fs_may_modify(wp, FSM_FOLLOW)) { free(wp); free(wm); return NULL; }
     FILE *f = _wfopen(wp, wm);
     if (!f) set_err();
     else fd_noinherit(_fileno(f));
@@ -386,11 +387,12 @@ SYSV static int    m_fileno(void *f) { return _fileno(U(f)); }
 SYSV static int    m_fseek(void *f, long long off, int wh) { SYNC_RET(int, _fseeki64(U(f), off, wh)); }  /* long! */
 SYSV static long long m_ftell(void *f) { return _ftelli64(U(f)); }
 SYSV static void   m_rewind(void *f) { rewind(U(f)); mf_sync(f); }
-SYSV static int    m_remove(const char *p) { wchar_t *w = path_to_win(p); int r = _wremove(w); if (r) set_err(); free(w); return r; }
+SYSV static int    m_remove(const char *p) { wchar_t *w = path_to_win(p); if (!fs_may_modify(w, 0)) { free(w); return -1; } int r = _wremove(w); if (r) set_err(); free(w); return r; }
 SYSV static int    m_rename(const char *a, const char *b)
 {
     /* POSIX rename заменяет существующий файл, Windows — нет */
     wchar_t *wa = path_to_win(a), *wb = path_to_win(b);
+    if (!fs_may_modify(wa, 0) || !fs_may_modify(wb, 0)) { free(wa); free(wb); return -1; }
     BOOL ok = MoveFileExW(wa, wb, MOVEFILE_REPLACE_EXISTING);
     free(wa); free(wb);
     if (ok) return 0;
@@ -580,6 +582,7 @@ int libsys_open(const char *path, int flags, int mode)
     w |= _O_BINARY;
     int pm = _S_IREAD | ((mode & 0222) ? _S_IWRITE : 0);
     wchar_t *wp = path_to_win(path);
+    if (((flags & 3) || (flags & 0x0e08)) && !fs_may_modify(wp, FSM_FOLLOW)) { free(wp); return -1; }   /* запись, O_APPEND/CREAT/TRUNC/EXCL */
     DWORD attr = GetFileAttributesW(wp);
     if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY)) {
         /* каталог: fd для fstat, fchdir, fdopendir и *at-функций */
@@ -656,13 +659,14 @@ SYSV static int  m_close(int fd)
     return r;
 }
 SYSV static long long m_lseek(int fd, long long off, int wh) { long long r = _lseeki64(fd, off, wh); if (r < 0) set_err(); return r; }
-SYSV static int  m_unlink(const char *p) { wchar_t *w = path_to_win(p); int r = _wunlink(w); if (r < 0) set_err(); free(w); return r; }
+SYSV static int  m_unlink(const char *p) { wchar_t *w = path_to_win(p); if (!fs_may_modify(w, 0)) { free(w); return -1; } int r = _wunlink(w); if (r < 0) set_err(); free(w); return r; }
 int path_looks_executable(const wchar_t *w);
 SYSV static int  m_access(const char *p, int m)
 {
     wchar_t *w = path_to_win(p);
     int r = _waccess(w, m & 6);
     if (r < 0) set_err();
+    else if ((m & 2) && !fs_may_modify(w, FSM_FOLLOW | FSM_QUIET)) { mac_errno = 13; r = -1; }   /* W_OK */
     else if ((m & 1) && !path_looks_executable(w)) { mac_errno = 13; r = -1; }   /* X_OK */
     free(w);
     return r;

@@ -412,6 +412,7 @@ SYSV static int m_mkdir(const char *path, unsigned mode)
 {
     (void)mode;
     wchar_t *w = path_to_win(path);
+    if (!fs_may_modify(w, 0)) { free(w); return -1; }
     BOOL ok = CreateDirectoryW(w, NULL);
     DWORD e = GetLastError();
     free(w);
@@ -423,6 +424,7 @@ SYSV static int m_mkdir(const char *path, unsigned mode)
 SYSV static int m_rmdir(const char *path)
 {
     wchar_t *w = path_to_win(path);
+    if (!fs_may_modify(w, 0)) { free(w); return -1; }
     BOOL ok = RemoveDirectoryW(w);
     DWORD e = GetLastError();
     free(w);
@@ -499,6 +501,7 @@ SYSV static int m_chmod(const char *path, unsigned mode)
     wchar_t *w = path_to_win(path);
     DWORD attr = GetFileAttributesW(w);
     if (attr == INVALID_FILE_ATTRIBUTES) { libsys_set_errno_from_win32(GetLastError()); free(w); return -1; }
+    if (!fs_may_modify(w, FSM_FOLLOW)) { free(w); return -1; }
     if (!(attr & FILE_ATTRIBUTE_DIRECTORY)) {
         attr = (mode & 0222) ? (attr & ~FILE_ATTRIBUTE_READONLY) : (attr | FILE_ATTRIBUTE_READONLY);
         if (!SetFileAttributesW(w, attr ? attr : FILE_ATTRIBUTE_NORMAL)) {
@@ -672,6 +675,111 @@ const struct shim_entry posixfs_shims[] = {
     F(_getpwent, m_getpwent), F(_setpwent, m_setpwent), F(_endpwent, m_endpwent),
     { NULL, NULL }
 };
+
+/* ------------------------------------------------------------------ */
+/* Защита: менять можно только песочницу, и не её системные папки     */
+/* ------------------------------------------------------------------ */
+
+/* Настоящий путь (после ссылок и junction) существующего файла или папки */
+static int final_path(const wchar_t *p, wchar_t *out, DWORD n)
+{
+    HANDLE h = CreateFileW(p, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+                           FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    DWORD r = GetFinalPathNameByHandleW(h, out, n, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+    CloseHandle(h);
+    return r > 0 && r < n;
+}
+
+/* Убрать последний компонент пути; 0 — дальше некуда */
+static int strip_last(wchar_t *p)
+{
+    size_t n = wcslen(p);
+    while (n > 0 && (p[n - 1] == L'\\' || p[n - 1] == L'/')) p[--n] = 0;
+    while (n > 0 && p[n - 1] != L'\\' && p[n - 1] != L'/') n--;
+    if (n == 0) return 0;
+    while (n > 1 && (p[n - 1] == L'\\' || p[n - 1] == L'/') && p[n - 2] != L':') n--;
+    p[n] = 0;
+    return 1;
+}
+
+static int pfx_ci(const char *p, const char *dir)    /* p == dir или внутри dir */
+{
+    size_t n = strlen(dir);
+    return !_strnicmp(p, dir, n) && (p[n] == 0 || p[n] == '/');
+}
+
+/* Системные папки песочницы — только для чтения, как на Mac */
+static int posix_protected(const char *p)
+{
+    if (pfx_ci(p, "/bin") || pfx_ci(p, "/sbin") || pfx_ci(p, "/System")) return 1;
+    if (pfx_ci(p, "/usr") && _strnicmp(p, "/usr/local/", 11)) return 1;   /* /usr, кроме содержимого /usr/local */
+    return 0;
+}
+
+static wchar_t g_root_final[MAX_PATH * 4];
+
+/* Можно ли программе изменить (создать, удалить, переписать, переименовать)
+ * этот путь. Нет — errno выставлен, возвращаем 0.
+ * FSM_FOLLOW: проверять сам объект (запись в файл идёт сквозь ссылку);
+ * без него — папку, в которой он лежит (удаление ссылки трогает только её). */
+int fs_may_modify(const wchar_t *w, int how)
+{
+    paths_init();
+    if (!w) return 1;
+    if (!_wcsicmp(w, L"NUL") || !_wcsicmp(w, L"CON")) return 1;     /* /dev/null, /dev/tty */
+    wchar_t full[MAX_PATH * 4], cur[MAX_PATH * 4], fin[MAX_PATH * 4];
+    DWORD n = GetFullPathNameW(w, MAX_PATH * 4, full, NULL);
+    const wchar_t *rest = (n && n < MAX_PATH * 4 && g_root[0]) ? under(full, g_root) : NULL;
+    int inside = rest && rest[0] && !(rest[0] == L'\\' && rest[1] == 0);   /* сам корень — тоже нельзя */
+    if (inside) {
+        char *px = path_from_win(full);
+        int prot = px[0] == '/' && posix_protected(px);
+        free(px);
+        if (prot) { SET_ERRNO(M_EACCES); return 0; }
+        /* настоящее место: ссылка или junction внутри песочницы может вести наружу */
+        if (!g_root_final[0] && !final_path(g_root, g_root_final, MAX_PATH * 4)) inside = 0;
+        wcscpy(cur, full);
+        int ok = (how & FSM_FOLLOW) ? 1 : strip_last(cur);
+        while (inside && ok && !final_path(cur, fin, MAX_PATH * 4)) ok = strip_last(cur);
+        if (inside && (!ok || !under(fin, g_root_final))) inside = 0;
+    }
+    if (inside) return 1;
+    SET_ERRNO(1);                                               /* EPERM */
+    static int warned;
+    if (!(how & FSM_QUIET) && !warned) {
+        warned = 1;
+        char *u = w_to_u8(n ? full : w);
+        fprintf(stderr, "macload: вне песочницы файлы можно только читать; изменение запрещено: %s\n", u);
+        free(u);
+    }
+    return 0;
+}
+
+/* Корень песочницы не должен накрывать сам диск или папки Windows */
+int posixfs_root_safe(void)
+{
+    paths_init();
+    if (!g_root[0]) return 0;
+    size_t n = wcslen(g_root);
+    if (n <= 3 || (g_root[0] == L'\\' && g_root[1] == L'\\' && wcschr(g_root + 2, L'\\') == wcsrchr(g_root, L'\\')))
+        return 0;                                               /* C:\ или \\server\share */
+    static const wchar_t *vars[] = { L"SystemRoot", L"windir", L"ProgramFiles", L"ProgramFiles(x86)",
+                                     L"ProgramW6432", L"ProgramData", L"USERPROFILE", L"PUBLIC", NULL };
+    for (int i = 0; vars[i]; i++) {
+        wchar_t v[MAX_PATH * 2], full[MAX_PATH * 2];
+        DWORD k = GetEnvironmentVariableW(vars[i], v, MAX_PATH * 2);
+        if (!k || k >= MAX_PATH * 2 || !GetFullPathNameW(v, MAX_PATH * 2, full, NULL)) continue;
+        if (under(full, g_root)) return 0;                      /* корень — эта папка или выше неё */
+        if (i < 2 && under(g_root, full)) return 0;             /* внутри папки Windows */
+    }
+    wchar_t users[MAX_PATH * 2];
+    if (GetEnvironmentVariableW(L"SystemDrive", users, 8)) {
+        wcscat(users, L"\\Users");
+        if (under(users, g_root)) return 0;
+    }
+    return 1;
+}
 
 /* Корень песочницы — потомкам (exec, posix_spawn) */
 const wchar_t *posixfs_root(void)

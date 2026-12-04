@@ -18,6 +18,8 @@ ssize_t write(int, const void *, size_t);
 int     close(int);
 off_t   lseek(int, off_t, int);
 int     unlink(const char *);
+int     link(const char *, const char *);
+int     symlink(const char *, const char *);
 int     access(const char *, int);
 int     isatty(int);
 pid_t   getpid(void);

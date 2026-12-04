@@ -150,6 +150,7 @@ SYSV static int m_utimensat(int dirfd, const char *path, const mac_ts *ts, int f
     if (!p) return -1;
     wchar_t *w = path_to_win(p);
     free(p);
+    if (!fs_may_modify(w, FSM_FOLLOW)) { free(w); return -1; }
     HANDLE h = CreateFileW(w, FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                            NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
     free(w);

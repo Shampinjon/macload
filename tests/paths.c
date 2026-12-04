@@ -107,6 +107,46 @@ int main(void)
     close(dfd);
     chdir(start);
 
+    /* Снаружи песочницы — только чтение (run.sh кладёт outside.txt рядом с корнем) */
+    char out[1200], out2[1200], buf[64] = "";
+    snprintf(out, sizeof out, "%s\\..\\outside.txt", root ? root : "");
+    snprintf(out2, sizeof out2, "%s\\..\\outside2.txt", root ? root : "");
+    f = fopen(out, "r");
+    if (f) { fgets(buf, sizeof buf, f); fclose(f); }
+    printf("снаружи: чтение '%s'\n", buf);
+    errno = 0;
+    printf("снаружи: unlink %d (EPERM %d), ", unlink(out), errno == EPERM);
+    printf("fopen w %d, ", fopen(out, "w") != NULL);
+    printf("open O_WRONLY %d, ", open(out, O_WRONLY) >= 0);
+    printf("rename %d, ", rename(out, "/moved.txt"));
+    printf("chmod %d, ", chmod(out, 0444));
+    printf("новый файл %d, ", open(out2, O_WRONLY | O_CREAT, 0644) >= 0);
+    printf("mkdir %d, ", mkdir(out2, 0755));
+    printf("access W_OK %d\n", access(out, W_OK));
+    f = fopen(out, "r");
+    buf[0] = 0;
+    if (f) { fgets(buf, sizeof buf, f); fclose(f); }
+    printf("снаружи файл цел: '%s', outside2 нет: %d\n", buf, access(out2, F_OK) != 0);
+    printf("внутрь переносить снаружи нельзя, наружу изнутри тоже: %d\n",
+           rename("/tmp", out2) != 0 && link(out, "/linked.txt") != 0);
+    f = fopen("/escape/x.txt", "w");
+    printf("через ссылку из песочницы наружу: запись %d\n", f != NULL);
+    if (f) fclose(f);
+
+    /* Системные папки песочницы — только для чтения, как на Mac */
+    errno = 0;
+    printf("mkdir /usr/bin: %d (EACCES %d), ", mkdir("/usr/bin", 0755), errno == EACCES);
+    printf("fopen /bin/x: %d, /BIN/x: %d, ", fopen("/bin/x", "w") != NULL, fopen("/BIN/x", "w") != NULL);
+    printf("rmdir /usr: %d, /sbin/x: %d\n", rmdir("/usr"), open("/sbin/x", O_WRONLY | O_CREAT, 0644) >= 0);
+    mkdir("/usr/local", 0755);
+    int lc = mkdir("/usr/local/macload_t", 0755);
+    printf("/usr/local можно: %d, rmdir /usr/local: %d, /usr/localx: %d\n", lc, rmdir("/usr/local"),
+           mkdir("/usr/localx", 0755));
+    rmdir("/usr/local/macload_t");
+    printf("корень песочницы удалить нельзя: %d, /dev/null пишется: %d\n", rmdir("/") != 0,
+           (f = fopen("/dev/null", "w")) != NULL);
+    if (f) fclose(f);
+
     errno = 0;
     int r = stat("/Volumes", &st);
     printf("/Volumes нет (реальные диски недоступны): %d\n", r != 0 && errno == ENOENT);

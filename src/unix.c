@@ -128,6 +128,7 @@ SYSV static char *m_mkdtemp(char *t)
     for (int tries = 0; tries < 100; tries++) {
         fill_template(x, n);
         wchar_t *w = path_to_win(t);
+        if (!fs_may_modify(w, 0)) { free(w); return NULL; }
         BOOL ok = CreateDirectoryW(w, NULL);
         DWORD e = GetLastError();
         free(w);
@@ -164,6 +165,8 @@ SYSV static int m_symlink(const char *target, const char *link) { SET_ERRNO(1); 
 SYSV static int m_link(const char *a, const char *b)
 {
     wchar_t *wa = path_to_win(a), *wb = path_to_win(b);
+    /* новое имя пишет в тот же файл: оба должны быть в песочнице */
+    if (!fs_may_modify(wa, FSM_FOLLOW) || !fs_may_modify(wb, 0)) { free(wa); free(wb); return -1; }
     BOOL ok = CreateHardLinkW(wb, wa, NULL);
     DWORD e = GetLastError();
     free(wa); free(wb);
@@ -540,6 +543,7 @@ SYSV static void *m_freopen(const char *path, const char *mode, void *mf)
     if (!path) return mf;
     FILE *f = mf_u(mf);
     wchar_t *w = path_to_win(path), *wm = u8_to_w(mode);
+    if (strpbrk(mode, "wa+") && !fs_may_modify(w, FSM_FOLLOW)) { free(w); free(wm); return NULL; }
     size_t l = wcslen(wm);
     wchar_t m2[16];
     swprintf(m2, 16, L"%ls%ls", wm, wcschr(wm, L'b') ? L"" : L"b");
@@ -584,6 +588,7 @@ static FILETIME unix_to_ft(int64_t sec, int64_t usec)
 static int set_times(const char *path, FILETIME *a, FILETIME *m)
 {
     wchar_t *w = path_to_win(path);
+    if (!fs_may_modify(w, FSM_FOLLOW)) { free(w); return -1; }
     HANDLE h = CreateFileW(w, FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                            NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
     free(w);

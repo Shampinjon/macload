@@ -152,6 +152,10 @@ void  posixfs_init(void);
 wchar_t *path_to_win(const char *posix);       /* posixfs.c: пути macOS -> Windows */
 char    *path_from_win(const wchar_t *win);    /*            и обратно           */
 const wchar_t *posixfs_root(void);
+#define FSM_FOLLOW 1
+#define FSM_QUIET  2
+int  fs_may_modify(const wchar_t *w, int how);   /* менять можно только песочницу */
+int  posixfs_root_safe(void);
 int   posixfs_enter_sandbox(void);              /* корень песочницы */
 void *shim_lookup(const char *name);
 int   tlv_register(const void *tmpl, size_t size, size_t align);

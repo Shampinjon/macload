@@ -237,6 +237,12 @@ int main(void)
     update_cleanup();
     if (argc >= 2 && !strcmp(argv[1], "--version")) { printf("macload %s\n", macload_version()); return 0; }
     if (argc >= 2 && !strcmp(argv[1], "--check-update")) return update_check();
+    if (!posixfs_root_safe()) {
+        char *r = posixfs_root() ? w_to_u8(posixfs_root()) : "?";
+        fprintf(stderr, "macload: папка песочницы %s накрывает диск или папки Windows.\n"
+                        "  Укажите в MACLOAD_ROOT отдельную папку, например C:\\macload-root.\n", r);
+        return 1;
+    }
     if (argc >= 3 && !strcmp(argv[1], "--brew")) return brew_install(argv[2]);
     if (argc >= 2 && !strcmp(argv[1], "--setup")) return brew_setup();
 
@@ -245,6 +251,11 @@ int main(void)
     if (argc == 1) {
         if (!find_program("bash")) {
             printf("macload %s — запуск программ macOS на Windows.\n\n"
+                   "Программы работают в песочнице (папка root рядом с macload). Внутри неё они\n"
+                   "могут удалять и менять файлы так же, как на Mac: команда вроде rm -rf сотрёт\n"
+                   "данные песочницы без возврата. Ответственность за потерянные файлы и данные\n"
+                   "программ несёте исключительно вы. Файлы Windows вне песочницы программы\n"
+                   "могут только читать, а /bin, /sbin и /usr (кроме /usr/local) защищены.\n\n"
                    "В песочнице пока нет bash. Установить базовый набор из Homebrew\n"
                    "(bash и основные команды, несколько десятков МБ)? [Д/н] ", macload_version());
             fflush(stdout);
