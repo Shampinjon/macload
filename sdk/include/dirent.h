@@ -16,6 +16,7 @@ struct dirent {
 #define DT_LNK     10
 typedef struct { int __dd_fd; } DIR;      /* остальное — внутреннее дело libSystem */
 DIR *opendir(const char *)                   __asm("_opendir$INODE64");
+DIR *fdopendir(int)                          __asm("_fdopendir$INODE64");
 struct dirent *readdir(DIR *)                __asm("_readdir$INODE64");
 int  readdir_r(DIR *, struct dirent *, struct dirent **) __asm("_readdir_r$INODE64");
 int  closedir(DIR *);

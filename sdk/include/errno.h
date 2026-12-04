@@ -20,6 +20,7 @@ extern int *__error(void);
 #define ENOTEMPTY 66
 #define ETIMEDOUT 60
 #define EINTR 4
+#define EISDIR 21
 #define ENOTTY 25
 #define EPIPE 32
 #define EILSEQ 92

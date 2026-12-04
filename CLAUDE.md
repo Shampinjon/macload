@@ -67,5 +67,9 @@ packages.macports.org из облачной сессии отвечал 501). С
 делать. Сеть сделана (sock.c). curl/git-remote-https по --dump грузятся целиком; проверку TLS делает
 openssl по файлу сертификатов (переменные GIT_SSL_CAINFO и др. ставит posixfs_init), а не
 Apple SecTrust (заглушки). **Следующее: ждать от владельца результат `git clone https://`.**
+По просьбе владельца: `macload` без аргументов открывает bash (при первом запуске предлагает
+`--setup`: bash + coreutils, /bin/bash и /bin/sh); программы ищутся по имени в папках
+песочницы (find_program в main.c). Для coreutils реализованы *at-функции и fd каталогов
+(atfuncs.c) — по импортам всё закрыто.
 
 Тесты: `make check` (Wine; нужен каталог `/run/user/0`, иначе Wine 9 из Ubuntu падает).

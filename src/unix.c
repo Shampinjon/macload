@@ -157,16 +157,6 @@ SYSV static char *m_mktemp(char *t)
 /* Права, ссылки                                                       */
 /* ------------------------------------------------------------------ */
 
-SYSV static int m_faccessat(int dirfd, const char *path, int mode, int flags)
-{
-    if (dirfd != -2 && path[0] != '/') { SET_ERRNO(78); return -1; }   /* только AT_FDCWD */
-    wchar_t *w = path_to_win(path);
-    DWORD a = GetFileAttributesW(w);
-    free(w);
-    if (a == INVALID_FILE_ATTRIBUTES) { libsys_set_errno_from_win32(GetLastError()); return -1; }
-    if ((mode & 2) && (a & FILE_ATTRIBUTE_READONLY) && !(a & FILE_ATTRIBUTE_DIRECTORY)) { SET_ERRNO(13); return -1; }
-    return 0;
-}
 SYSV static int m_fchmod(int fd, int mode) { return 0; }
 SYSV static int m_chown(const char *p, int u, int g) { return 0; }
 SYSV static int m_fchown(int fd, int u, int g) { return 0; }
@@ -792,7 +782,7 @@ const struct shim_entry unix_shims[] = {
     F(___swbuf, m___swbuf), F(___srget, m___srget), F(_fpurge, m_fpurge),
     F(_mkstemp, m_mkstemp), F(_mkstemps, m_mkstemps), F(_mkostemp, m_mkostemp),
     F(_mkdtemp, m_mkdtemp), F(_mktemp, m_mktemp),
-    F(_faccessat, m_faccessat), F(_fchmod, m_fchmod), F(_chown, m_chown), F(_lchown, m_chown),
+    F(_fchmod, m_fchmod), F(_chown, m_chown), F(_lchown, m_chown),
     F(_fchown, m_fchown), F(_symlink, m_symlink), F(_link, m_link), F(_fsync, m_fsync),
     F(_ftruncate, m_ftruncate), F(_truncate, m_truncate),
     F(_getrlimit, m_getrlimit), F(_setrlimit, m_setrlimit), F(_getrusage, m_getrusage),

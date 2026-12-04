@@ -156,6 +156,38 @@ void install_crash_handler(void)
     AddVectoredExceptionHandler(1, crash_vectored);
 }
 
+/* «macload bash»: имя без пути ищем в текущей папке, затем в папках песочницы,
+ * как это делает shell по PATH. NULL — нигде нет. */
+static const char *const g_bin_dirs[] = {
+    "/usr/local/bin", "/opt/local/bin", "/usr/bin", "/bin",
+    "/usr/local/sbin", "/opt/local/sbin", "/usr/sbin", "/sbin", NULL
+};
+
+static int is_file_w(const wchar_t *w)
+{
+    DWORD a = GetFileAttributesW(w);
+    return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY);
+}
+
+static const char *find_program(const char *name)
+{
+    if (strchr(name, '/') || strchr(name, '\\') || (name[0] && name[1] == ':')) return name;
+    wchar_t *w = u8_to_w(name);
+    int here = is_file_w(w);
+    free(w);
+    if (here) return name;
+    for (int i = 0; g_bin_dirs[i]; i++) {
+        char *p = malloc(strlen(g_bin_dirs[i]) + strlen(name) + 2);
+        sprintf(p, "%s/%s", g_bin_dirs[i], name);
+        w = path_to_win(p);
+        int ok = is_file_w(w);
+        free(w);
+        if (ok) return p;
+        free(p);
+    }
+    return NULL;
+}
+
 static void usage(void)
 {
     fprintf(stderr,
@@ -167,7 +199,11 @@ static void usage(void)
             "  macload --version            версия\n"
             "  macload --check-update       проверить, есть ли новая версия\n"
             "  macload --update [-y]        скачать и установить новую версию\n"
-            "  macload --brew пакет         установить сборку Homebrew для Intel Mac в песочницу\n",
+            "  macload --brew пакет         установить сборку Homebrew для Intel Mac в песочницу\n"
+            "  macload --setup              установить базовый набор (bash, ls, cat...)\n"
+            "  macload                      открыть bash (при первом запуске — предложит установить)\n"
+            "Программу можно указать по имени (macload bash): она ищется в текущей папке и\n"
+            "в папках песочницы /usr/local/bin, /opt/local/bin, /usr/bin, /bin.\n",
             macload_version());
     exit(2);
 }
@@ -200,6 +236,32 @@ int main(void)
     if (argc >= 2 && !strcmp(argv[1], "--version")) { printf("macload %s\n", macload_version()); return 0; }
     if (argc >= 2 && !strcmp(argv[1], "--check-update")) return update_check();
     if (argc >= 3 && !strcmp(argv[1], "--brew")) return brew_install(argv[2]);
+    if (argc >= 2 && !strcmp(argv[1], "--setup")) return brew_setup();
+
+    /* Без аргументов (например, двойной щелчок): открыть bash, а если его ещё нет —
+     * предложить поставить базовый набор */
+    if (argc == 1) {
+        if (!find_program("bash")) {
+            printf("macload %s — запуск программ macOS на Windows.\n\n"
+                   "В песочнице пока нет bash. Установить базовый набор из Homebrew\n"
+                   "(bash и основные команды, несколько десятков МБ)? [Д/н] ", macload_version());
+            fflush(stdout);
+            char ans[64] = "";
+            if (!fgets(ans, sizeof ans, stdin)) ans[0] = 0;
+            if (ans[0] == 'n' || ans[0] == 'N' || !strncmp(ans, "н", 2) || !strncmp(ans, "Н", 2)) { usage(); }
+            if (brew_setup() != 0) {
+                printf("Нажмите Enter, чтобы закрыть окно.");
+                fflush(stdout);
+                fgets(ans, sizeof ans, stdin);
+                return 1;
+            }
+        }
+        static char *shell_argv[3];
+        shell_argv[0] = argv[0];
+        shell_argv[1] = "bash";
+        argv = shell_argv;
+        argc = 2;
+    }
     if (argc >= 2 && !strcmp(argv[1], "--update"))
         return update_install(argc >= 3 && !strcmp(argv[2], "-y"));
 
@@ -214,7 +276,14 @@ int main(void)
         else usage();
     }
     if (i >= argc) usage();
-    const char *path = argv[i];
+    const char *path = find_program(argv[i]);
+    if (!path) {
+        fprintf(stderr, "macload: программа «%s» не найдена ни в текущей папке, ни в песочнице\n"
+                        "  (/usr/local/bin, /opt/local/bin, /usr/bin, /bin, ...).\n"
+                        "  Установить её из Homebrew: macload --brew %s\n", argv[i], argv[i]);
+        return 127;
+    }
+    if (path != argv[i] && !argv0) argv0 = argv[i];     /* argv[0] — как набрали: «bash» */
 
     if (dump) { dyld_dump(path); return 0; }
 

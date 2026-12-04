@@ -19,4 +19,10 @@
 #define FD_CLOEXEC 1
 int open(const char *, int, ...);
 int fcntl(int, int, ...);
+#define AT_FDCWD -2
+#define AT_SYMLINK_NOFOLLOW 0x0020
+#define AT_REMOVEDIR 0x0080
+#define UTIME_NOW  -1
+#define UTIME_OMIT -2
+int openat(int, const char *, int, ...);
 #endif

@@ -564,6 +564,13 @@ int libsys_open(const char *path, int flags, int mode)
     w |= _O_BINARY;
     int pm = _S_IREAD | ((mode & 0222) ? _S_IWRITE : 0);
     wchar_t *wp = path_to_win(path);
+    DWORD attr = GetFileAttributesW(wp);
+    if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY)) {
+        /* каталог: fd для fstat, fchdir, fdopendir и *at-функций */
+        int fd = (flags & 3) ? (mac_errno = 21, -1) : dirfd_open_w(wp);   /* EISDIR на запись */
+        free(wp);
+        return fd;
+    }
     int r = _wopen(wp, w, pm);
     if (r < 0) set_err();
     else {
@@ -617,6 +624,7 @@ SYSV static long long m_write(int fd, const void *b, size_t n)
 SYSV static int  m_close(int fd)
 {
     if (sock_is(fd)) { fd_set_cloexec(fd, 0); return sock_close(fd); }
+    dirfd_forget(fd);
     int r = _close(fd);
     if (r < 0) set_err(); else fd_set_cloexec(fd, 0);
     return r;
@@ -830,7 +838,7 @@ static void *shim_lookup_exact(const char *name)
     for (const struct shim_entry *e = posixfs_shims; e->name; e++)
         if (!strcmp(e->name, name)) return e->addr;
     const struct shim_entry *const more[] = {
-        sock_shims, process_shims, signal_shims, tty_shims, unix_shims, unix_shims2, wchar_shims, regex_shims, iconv_shims
+        sock_shims, at_shims, process_shims, signal_shims, tty_shims, unix_shims, unix_shims2, wchar_shims, regex_shims, iconv_shims
     };
     for (size_t t = 0; t < sizeof more / sizeof more[0]; t++)
         for (const struct shim_entry *e = more[t]; e->name; e++)

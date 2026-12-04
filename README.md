@@ -83,11 +83,21 @@ macload.exe --brew пакет         # установить сборку Homebr
 - `-v` выводит подробный лог: куда встал образ и какие символы к чему привязаны.
 - `-s` загружает образ не по родному адресу `0x100000000`, чтобы проверить rebase.
 
+## Быстрый старт: bash
+
+Запустите `macload.exe` без аргументов (можно двойным щелчком). При первом запуске он
+предложит поставить базовый набор — bash и привычные команды (`ls`, `cat`, `cp`, `mkdir`…
+из coreutils), — а затем откроет bash. То же отдельной командой: `macload --setup`.
+
+Программу можно указать просто по имени: `macload bash`, `macload git`. Она ищется в текущей
+папке, затем в папках песочницы `/usr/local/bin`, `/opt/local/bin`, `/usr/bin`, `/bin`
+(и `sbin`). Если её нигде нет, macload так и скажет и подскажет команду установки.
+
 ## bash и другие программы из Homebrew
 
 ```powershell
-.\macload.exe --brew bash
-.\macload.exe /usr/local/bin/bash
+.\macload.exe --brew git
+.\macload.exe git --version
 ```
 
 `--brew` скачивает из реестра Homebrew (ghcr.io) последнюю сборку пакета для Intel Mac

@@ -827,6 +827,7 @@ SYSV static int m_dup(int fd)
     if (r < 0) { SET_ERRNO(M_EBADF); return -1; }
     fd_noinherit(r);
     sock_dup(fd, r);
+    dirfd_dup(fd, r);
     fd_set_cloexec(r, 0);
     return r;
 }
@@ -839,6 +840,7 @@ SYSV static int m_dup2(int fd, int nfd)
     if (_dup2(fd, nfd) < 0) { SET_ERRNO(M_EBADF); return -1; }
     fd_noinherit(nfd);
     sock_dup(fd, nfd);
+    dirfd_dup(fd, nfd);
     fd_set_cloexec(nfd, 0);
     return nfd;
 }
@@ -860,6 +862,7 @@ SYSV static int m_fcntl(int fd, int cmd, long arg)
                 if (_dup2(fd, k) < 0) break;
                 fd_noinherit(k);
                 sock_dup(fd, k);
+                dirfd_dup(fd, k);
                 fd_set_cloexec(k, cmd == F_DUPFD_CLOEXEC);
                 return k;
             }

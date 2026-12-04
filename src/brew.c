@@ -691,7 +691,7 @@ static void post_install(const char *name, const wchar_t *dest, const wchar_t *r
 }
 
 static char *g_done[256];
-static int g_ndone, g_errors;
+static int g_ndone, g_errors, g_dep_errors;   /* ошибки в самих пакетах и в зависимостях */
 
 static int install_one(const char *name, const char *version, int top)
 {
@@ -708,7 +708,7 @@ static int install_one(const char *name, const char *version, int top)
     if (!find_bottle(repo, version, token, &b)) {
         fprintf(stderr, "   %s: сборки для x86_64 macOS не нашлось\n", name);
         free(token);
-        g_errors++;
+        (top ? g_errors++ : g_dep_errors++);
         return -1;
     }
     printf("   версия %s (%s), загрузка...\n", b.tag, b.osver);
@@ -728,20 +728,20 @@ static int install_one(const char *name, const char *version, int top)
     if (st != 200 || !body) {
         fprintf(stderr, "   %s: не удалось скачать (HTTP %ld)\n", name, st);
         free(body);
-        g_errors++;
+        (top ? g_errors++ : g_dep_errors++);
         return -1;
     }
     char hex[65];
     if (sha256_hex(body, len, hex) || strcmp(hex, b.digest)) {
         fprintf(stderr, "   %s: контрольная сумма не совпала\n", name);
         free(body);
-        g_errors++;
+        (top ? g_errors++ : g_dep_errors++);
         return -1;
     }
     size_t tlen = 0;
     uint8_t *tar = gunzip((const uint8_t *)body, len, &tlen);
     free(body);
-    if (!tar) { fprintf(stderr, "   %s: архив повреждён\n", name); g_errors++; return -1; }
+    if (!tar) { fprintf(stderr, "   %s: архив повреждён\n", name); (top ? g_errors++ : g_dep_errors++); return -1; }
 
     const wchar_t *root = posixfs_root();
     wchar_t opt[MAX_PATH * 2], dest[MAX_PATH * 2], tmp[MAX_PATH * 2];
@@ -756,11 +756,11 @@ static int install_one(const char *name, const char *version, int top)
     int nfiles, nbad;
     int r = untar(tar, tlen, tmp, &nfiles, &nbad);
     free(tar);
-    if (r) { fprintf(stderr, "   %s: ошибка в tar\n", name); delete_tree(tmp); g_errors++; return -1; }
+    if (r) { fprintf(stderr, "   %s: ошибка в tar\n", name); delete_tree(tmp); (top ? g_errors++ : g_dep_errors++); return -1; }
     delete_tree(dest);
     if (!MoveFileW(tmp, dest)) {
         fprintf(stderr, "   %s: не удалось переместить в %ls (%lu)\n", name, dest, GetLastError());
-        g_errors++;
+        (top ? g_errors++ : g_dep_errors++);
         return -1;
     }
     post_install(name, dest, root);
@@ -823,14 +823,54 @@ static int install_one(const char *name, const char *version, int top)
     return 0;
 }
 
+/* Базовый набор: bash, основные команды (coreutils без префикса g),
+ * /bin/bash и /bin/sh для скриптов с #! */
+int brew_setup(void)
+{
+    g_errors = g_dep_errors = 0;
+    printf("Установка базового набора: bash и основные команды (ls, cat, cp, mkdir...).\n");
+    fflush(stdout);
+    install_one("bash", NULL, 1);
+    install_one("coreutils", NULL, 1);
+    const wchar_t *root = posixfs_root();
+    wchar_t src[MAX_PATH * 2], dst[MAX_PATH * 2];
+    swprintf(src, MAX_PATH * 2, L"%ls\\usr\\local\\opt\\bash\\bin\\bash", root);
+    if (GetFileAttributesW(src) != INVALID_FILE_ATTRIBUTES) {
+        swprintf(dst, MAX_PATH * 2, L"%ls\\bin\\bash", root);
+        copy_tree(src, dst);
+        swprintf(dst, MAX_PATH * 2, L"%ls\\bin\\sh", root);
+        copy_tree(src, dst);
+    }
+    /* coreutils ставит команды с префиксом (gls); привычные имена — в libexec/gnubin */
+    swprintf(src, MAX_PATH * 2, L"%ls\\usr\\local\\opt\\coreutils\\libexec\\gnubin", root);
+    swprintf(dst, MAX_PATH * 2, L"%ls\\usr\\local\\bin", root);
+    if (GetFileAttributesW(src) != INVALID_FILE_ATTRIBUTES) {
+        g_noclobber = 1;
+        copy_tree(src, dst);
+        g_noclobber = 0;
+    }
+    if (g_errors) {
+        fprintf(stderr, "macload: базовый набор установился не полностью (ошибок: %d)\n", g_errors);
+        return 1;
+    }
+    if (g_dep_errors)
+        fprintf(stderr, "macload: не установились некоторые зависимости (%d) — часть программ может не запуститься\n",
+                g_dep_errors);
+    printf("Готово. Команда bash: macload bash (или просто macload)\n");
+    return 0;
+}
+
 int brew_install(const char *package)
 {
-    g_errors = 0;
+    g_errors = g_dep_errors = 0;
     install_one(package, NULL, 1);
+    if (g_dep_errors)
+        fprintf(stderr, "macload: не установились некоторые зависимости (%d) — программа может не запуститься\n",
+                g_dep_errors);
     if (g_errors) {
         fprintf(stderr, "macload: не всё установилось (ошибок: %d)\n", g_errors);
         return 1;
     }
-    printf("Готово. Пример запуска: macload /usr/local/bin/%s\n", package);
+    printf("Готово. Программы пакета запускаются по имени: macload <имя>\n");
     return 0;
 }

@@ -210,6 +210,13 @@ void *sig_event(void);
 extern const struct shim_entry tty_shims[], unix_shims[], unix_shims2[], wchar_shims[], regex_shims[], iconv_shims[];
 void  tty_init(void);
 
+/* atfuncs.c — дескрипторы каталогов, *at-функции */
+extern const struct shim_entry at_shims[];
+int   dirfd_open_w(const wchar_t *w);
+int   dirfd_is(int fd);
+void  dirfd_forget(int fd);
+void  dirfd_dup(int from, int to);
+
 /* sock.c — сокеты поверх Winsock */
 extern const struct shim_entry sock_shims[];
 void  sock_init(void);

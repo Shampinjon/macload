@@ -50,6 +50,9 @@ int     execl(const char *, const char *, ...);
 int     execlp(const char *, const char *, ...);
 int     execle(const char *, const char *, ...);
 int     pipe(int [2]);
+int     unlinkat(int, const char *, int);
+int     renameat(int, const char *, int, const char *);
+int     fchdir(int);
 int     dup(int);
 int     dup2(int, int);
 #define _PC_NAME_MAX 4

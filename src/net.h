@@ -24,4 +24,5 @@ int  sha256_hex(const void *data, size_t len, char hex[65]);
 
 /* brew.c */
 int  brew_install(const char *package);
+int  brew_setup(void);
 #endif

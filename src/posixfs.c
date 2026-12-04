@@ -22,6 +22,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
+#include <io.h>
 #include "loader.h"
 
 int  *libsys_errno_ptr(void);
@@ -267,6 +268,12 @@ SYSV static mac_dir *m_opendir(const char *path)
     wcscat(d->pattern, L"*");
     free(w);
     if (dir_open_find(d) < 0) { libsys_set_errno_from_win32(GetLastError()); free(d->pattern); free(d); return NULL; }
+    /* fd каталога для dirfd(): по нему fts из coreutils делает openat/fstatat */
+    wchar_t *wd = path_to_win(path && *path ? path : ".");
+    int saved = *libsys_errno_ptr();
+    d->dd_fd = dirfd_open_w(wd);
+    *libsys_errno_ptr() = saved;
+    free(wd);
     return d;
 }
 
@@ -317,9 +324,18 @@ SYSV static int m_closedir(mac_dir *d)
 {
     if (!d) { SET_ERRNO(M_EBADF); return -1; }
     if (d->find && d->find != INVALID_HANDLE_VALUE) FindClose(d->find);
+    if (d->dd_fd >= 0) { dirfd_forget(d->dd_fd); _close(d->dd_fd); }
     free(d->pattern);
     free(d);
     return 0;
+}
+
+/* fdopendir: DIR забирает себе уже открытый fd каталога */
+void posixfs_dir_adopt_fd(void *dv, int fd)
+{
+    mac_dir *d = dv;
+    if (d->dd_fd >= 0 && d->dd_fd != fd) { dirfd_forget(d->dd_fd); _close(d->dd_fd); }
+    d->dd_fd = fd;
 }
 
 SYSV static void m_rewinddir(mac_dir *d)
