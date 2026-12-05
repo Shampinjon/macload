@@ -157,3 +157,16 @@ sudo (по просьбе владельца): tools/sudo.c — программ
 `/tmp/macload-trace-<pid>.log` песочницы; просить у владельца хвост журнала.
 
 Тесты: `make check` (Wine; нужен каталог `/run/user/0`, иначе Wine 9 из Ubuntu падает).
+
+## Встроенные команды macOS и планы (после MacPorts)
+
+Встроены в vdk.exe и ставятся в песочницу при верхнем запуске: sudo, sysctl, sw_vers и «sysutils»
+(tools/sysutils.c — одна программа, ведёт себя по имени: xcode-select, arch, caffeinate, open,
+system_profiler, plutil). plutil умеет только XML-plist (bplist — нет): -lint, -p, -type, -extract
+xml1, -convert xml1, -replace/-insert/-remove. xcode-select -p отвечает «не установлено» (код 2),
+пока в песочнице нет clang; --install честно объясняет, что Apple-инструменты поставить нельзя.
+Не сделано: hdiutil (образы дисков), defaults, ioreg, pbcopy/pbpaste (нужен буфер обмена Windows).
+surrealra1n (прошивка iPhone) упирается в настоящий компилятор (gcc/make), port/brew в PATH, USB в
+режиме DFU, hdiutil — полностью не заработает, пока всего этого нет. Идея владельца на потом, если
+surrealra1n заработает: «псевдографика» Metal — установка приложений перетаскиванием и запуск
+графических приложений (потребует окна/Cocoa/Metal поверх Windows: огромный отдельный этап).

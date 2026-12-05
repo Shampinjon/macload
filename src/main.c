@@ -279,8 +279,8 @@ static void install_vdk_wrapper(void)
 
 /* Программы macOS, встроенные в .exe (tools/sudo.c, tools/sysctl.c, tools/sw_vers.c): ставим в песочницу,
  * если их нет или они устарели. /usr защищён от программ — rm их не сотрёт. */
-extern const unsigned char sudo_macho[], sysctl_macho[], sw_vers_macho[];
-extern const unsigned sudo_macho_len, sysctl_macho_len, sw_vers_macho_len;
+extern const unsigned char sudo_macho[], sysctl_macho[], sw_vers_macho[], sysutils_macho[];
+extern const unsigned sudo_macho_len, sysctl_macho_len, sw_vers_macho_len, sysutils_macho_len;
 static void install_builtin(const wchar_t *dir, const wchar_t *name, const unsigned char *data, unsigned len)
 {
     const wchar_t *root = posixfs_root();
@@ -319,6 +319,8 @@ static void install_sudo(void)
     install_builtin(L"bin", L"sudo", sudo_macho, sudo_macho_len);
     install_builtin(L"sbin", L"sysctl", sysctl_macho, sysctl_macho_len);
     install_builtin(L"bin", L"sw_vers", sw_vers_macho, sw_vers_macho_len);
+    static const wchar_t *const su[] = { L"xcode-select", L"arch", L"caffeinate", L"open", L"system_profiler", L"plutil" };
+    for (int i = 0; i < 6; i++) install_builtin(L"bin", su[i], sysutils_macho, sysutils_macho_len);
 }
 
 int main(void)

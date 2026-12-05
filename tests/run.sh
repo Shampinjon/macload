@@ -163,6 +163,42 @@ out=$(cd "$W" && printf 'a\nb\nc\n' | wine "$OLDPWD/$B/vdk.exe" sudo -S -k uidte
     ! echo "$out" | grep -q uid= && [ $c == 1 ] && ok "sudo с неверным паролем: 3 попытки, отказ" || { bad "sudo неверный: '$out' код $c"; }
 out=$(cd "$W" && wine "$OLDPWD/$B/vdk.exe" sudo -k -n uidtest 2>&1 </dev/null); c=$?
 [ "$out" == "sudo: a password is required" ] && [ $c == 1 ] && ok "sudo -n без пароля: отказ" || bad "sudo -n: '$out' код $c"
+# sysutils: xcode-select, plutil, arch, system_profiler
+VDK="$OLDPWD/$B/vdk.exe"
+mkdir -p "$W/root/tmp"
+cat > "$W/root/tmp/t.plist" <<'PL'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Name</key>
+	<string>a &amp; b</string>
+	<key>List</key>
+	<array>
+		<integer>5</integer>
+		<true/>
+	</array>
+	<key>Sub</key>
+	<dict>
+		<key>Path</key>
+		<string>old</string>
+	</dict>
+</dict>
+</plist>
+PL
+out=$(cd "$W" && wine "$VDK" plutil -lint /tmp/t.plist 2>&1)
+[ "$out" == "/tmp/t.plist: OK" ] && ok "plutil -lint" || bad "plutil -lint: '$out'"
+out=$(cd "$W" && wine "$VDK" plutil -p /tmp/t.plist 2>&1 | tr -d '\r')
+echo "$out" | grep -q '"Name" => "a & b"' && echo "$out" | grep -q '0 => 5' && echo "$out" | grep -q '1 => true' && ok "plutil -p" || bad "plutil -p: '$out'"
+(cd "$W" && wine "$VDK" plutil -replace Sub.Path -string 'Firmware/x.im4p' /tmp/t.plist >/dev/null 2>&1; wine "$VDK" plutil -insert Sub.New -integer 7 /tmp/t.plist >/dev/null 2>&1)
+out=$(cd "$W" && wine "$VDK" plutil -extract Sub xml1 -o - /tmp/t.plist 2>&1 | tr -d '\r')
+echo "$out" | grep -q '<string>Firmware/x.im4p</string>' && echo "$out" | grep -q '<integer>7</integer>' && ok "plutil -replace/-insert/-extract" || bad "plutil replace: '$out'"
+out=$(cd "$W" && wine "$VDK" plutil -type List.0 /tmp/t.plist 2>&1 | tr -d '\r')
+[ "$out" == "integer" ] && ok "plutil -type по пути с индексом" || bad "plutil -type: '$out'"
+out=$(cd "$W" && wine "$VDK" xcode-select -p 2>&1); c=$?
+[ $c == 2 ] && echo "$out" | grep -q "unable to get active developer directory" && ok "xcode-select -p без инструментов: код 2" || bad "xcode-select: '$out' код $c"
+out=$(cd "$W" && wine "$VDK" arch 2>&1 | tr -d '\r'); [ "$out" == "i386" ] && ok "arch" || bad "arch: '$out'"
+out=$(cd "$W" && wine "$VDK" system_profiler SPSoftwareDataType 2>&1); echo "$out" | grep -q "macOS 26.0" && ok "system_profiler SPSoftwareDataType" || bad "system_profiler: '$out'"
 # sw_vers песочницы
 out=$(cd "$W" && wine "$OLDPWD/$B/vdk.exe" sw_vers -productVersion 2>&1); c=$?
 [ "$out" == "26.0" ] && ok "sw_vers -productVersion = 26.0" || bad "sw_vers: '$out' код $c"

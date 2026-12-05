@@ -18,7 +18,7 @@ CSRC = src/main.c src/loader.c src/libsystem.c src/pthread.c src/libc_extra.c sr
        src/iconv.c src/sock.c src/atfuncs.c src/macfile.c src/getopt.c src/more.c src/bzip2.c src/trace.c src/brew.c src/update.c src/mac_printf.c
 SRC = $(CSRC) src/thunks.S
 OBJCOPY ?= x86_64-w64-mingw32-objcopy
-OBJS = $(patsubst src/%.c,$(B)/obj/%.o,$(CSRC)) $(B)/obj/thunks.o $(B)/obj/sudo_bin.o $(B)/obj/sysctl_bin.o $(B)/obj/sw_vers_bin.o
+OBJS = $(patsubst src/%.c,$(B)/obj/%.o,$(CSRC)) $(B)/obj/thunks.o $(B)/obj/sudo_bin.o $(B)/obj/sysctl_bin.o $(B)/obj/sw_vers_bin.o $(B)/obj/sysutils_bin.o
 TESTS = $(basename $(notdir $(wildcard tests/*.c)))
 
 all: $(B)/vdk.exe tests
@@ -55,6 +55,13 @@ $(B)/sw_vers.macho: tools/sw_vers.c $(wildcard sdk/include/*.h) $(B)/libSystem.t
 $(B)/sw_vers_bin.c: $(B)/sw_vers.macho tools/bin2c.sh
 	tools/bin2c.sh $< sw_vers_macho > $@
 $(B)/obj/sw_vers_bin.o: $(B)/sw_vers_bin.c | $(B)/obj
+	$(WINCC) -c -o $@ $<
+$(B)/sysutils.macho: tools/sysutils.c $(wildcard sdk/include/*.h) $(B)/libSystem.tbd
+	$(MACCC) $(MACFLAGS) -c tools/sysutils.c -o $(B)/sysutils.o
+	$(MACLD) $(MACLDFLAGS) -o $@ $(B)/sysutils.o
+$(B)/sysutils_bin.c: $(B)/sysutils.macho tools/bin2c.sh
+	tools/bin2c.sh $< sysutils_macho > $@
+$(B)/obj/sysutils_bin.o: $(B)/sysutils_bin.c | $(B)/obj
 	$(WINCC) -c -o $@ $<
 $(B)/obj/sysctl_bin.o: $(B)/sysctl_bin.c | $(B)/obj
 	$(WINCC) -c -o $@ $<
