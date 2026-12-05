@@ -828,10 +828,13 @@ static int install_one(const char *name, const char *version, int top)
 int brew_setup(void)
 {
     g_errors = g_dep_errors = 0;
-    printf("Установка базового набора: bash и основные команды (ls, cat, cp, mkdir...).\n");
+    printf("Установка базового набора: bash и основные команды (ls, cat, cp, sed, grep, find...).\n");
     fflush(stdout);
     install_one("bash", NULL, 1);
     install_one("coreutils", NULL, 1);
+    /* sed, grep, find, diff: на Mac они в системе, скриптам нужны под обычными именами */
+    static const char *const extra[] = { "gnu-sed", "grep", "findutils", "diffutils" };
+    for (int i = 0; i < 4; i++) install_one(extra[i], NULL, 1);
     const wchar_t *root = posixfs_root();
     wchar_t src[MAX_PATH * 2], dst[MAX_PATH * 2];
     swprintf(src, MAX_PATH * 2, L"%ls\\usr\\local\\opt\\bash\\bin\\bash", root);
@@ -842,12 +845,15 @@ int brew_setup(void)
         copy_tree(src, dst);
     }
     /* coreutils ставит команды с префиксом (gls); привычные имена — в libexec/gnubin */
-    swprintf(src, MAX_PATH * 2, L"%ls\\usr\\local\\opt\\coreutils\\libexec\\gnubin", root);
-    swprintf(dst, MAX_PATH * 2, L"%ls\\usr\\local\\bin", root);
-    if (GetFileAttributesW(src) != INVALID_FILE_ATTRIBUTES) {
-        g_noclobber = 1;
-        copy_tree(src, dst);
-        g_noclobber = 0;
+    static const wchar_t *const gnu[] = { L"coreutils", L"gnu-sed", L"grep", L"findutils", L"diffutils" };
+    for (int i = 0; i < 5; i++) {
+        swprintf(src, MAX_PATH * 2, L"%ls\\usr\\local\\opt\\%ls\\libexec\\gnubin", root, gnu[i]);
+        swprintf(dst, MAX_PATH * 2, L"%ls\\usr\\local\\bin", root);
+        if (GetFileAttributesW(src) != INVALID_FILE_ATTRIBUTES) {
+            g_noclobber = 1;
+            copy_tree(src, dst);
+            g_noclobber = 0;
+        }
     }
     if (g_errors) {
         fprintf(stderr, "vdk: базовый набор установился не полностью (ошибок: %d)\n", g_errors);

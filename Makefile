@@ -18,7 +18,7 @@ CSRC = src/main.c src/loader.c src/libsystem.c src/pthread.c src/libc_extra.c sr
        src/iconv.c src/sock.c src/atfuncs.c src/macfile.c src/getopt.c src/trace.c src/brew.c src/update.c src/mac_printf.c
 SRC = $(CSRC) src/thunks.S
 OBJCOPY ?= x86_64-w64-mingw32-objcopy
-OBJS = $(patsubst src/%.c,$(B)/obj/%.o,$(CSRC)) $(B)/obj/thunks.o $(B)/obj/sudo_bin.o
+OBJS = $(patsubst src/%.c,$(B)/obj/%.o,$(CSRC)) $(B)/obj/thunks.o $(B)/obj/sudo_bin.o $(B)/obj/sysctl_bin.o
 TESTS = $(basename $(notdir $(wildcard tests/*.c)))
 
 all: $(B)/vdk.exe tests
@@ -41,6 +41,15 @@ $(B)/sudo.macho: tools/sudo.c $(wildcard sdk/include/*.h) $(B)/libSystem.tbd
 $(B)/sudo_bin.c: $(B)/sudo.macho tools/bin2c.sh
 	tools/bin2c.sh $< sudo_macho > $@
 $(B)/obj/sudo_bin.o: $(B)/sudo_bin.c | $(B)/obj
+	$(WINCC) -c -o $@ $<
+
+# sysctl песочницы — так же (ставится в /usr/sbin/sysctl)
+$(B)/sysctl.macho: tools/sysctl.c $(wildcard sdk/include/*.h) $(B)/libSystem.tbd
+	$(MACCC) $(MACFLAGS) -c tools/sysctl.c -o $(B)/sysctl.o
+	$(MACLD) $(MACLDFLAGS) -o $@ $(B)/sysctl.o
+$(B)/sysctl_bin.c: $(B)/sysctl.macho tools/bin2c.sh
+	tools/bin2c.sh $< sysctl_macho > $@
+$(B)/obj/sysctl_bin.o: $(B)/sysctl_bin.c | $(B)/obj
 	$(WINCC) -c -o $@ $<
 
 $(B)/vdk.exe: $(OBJS) | $(B)

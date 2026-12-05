@@ -254,11 +254,11 @@ static void install_vdk_wrapper(void)
 }
 
 
-/* sudo песочницы (tools/sudo.c, встроен в .exe): поставить в /usr/bin/sudo,
- * если его нет или он устарел. /usr защищён от программ — rm его не сотрёт. */
-extern const unsigned char sudo_macho[];
-extern const unsigned sudo_macho_len;
-static void install_sudo(void)
+/* Программы macOS, встроенные в .exe (tools/sudo.c, tools/sysctl.c): ставим в песочницу,
+ * если их нет или они устарели. /usr защищён от программ — rm их не сотрёт. */
+extern const unsigned char sudo_macho[], sysctl_macho[];
+extern const unsigned sudo_macho_len, sysctl_macho_len;
+static void install_builtin(const wchar_t *dir, const wchar_t *name, const unsigned char *data, unsigned len)
 {
     const wchar_t *root = posixfs_root();
     if (!root) return;
@@ -266,18 +266,19 @@ static void install_sudo(void)
     _snwprintf(path, MAX_PATH * 2, L"%ls\\usr", root);
     CreateDirectoryW(root, NULL);
     CreateDirectoryW(path, NULL);
-    wcscat(path, L"\\bin");
+    wcscat(path, L"\\");
+    wcscat(path, dir);
     CreateDirectoryW(path, NULL);
-    wcscat(path, L"\\sudo");
+    wcscat(path, L"\\");
+    wcscat(path, name);
     HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
     if (h != INVALID_HANDLE_VALUE) {
         int same = 0;
         LARGE_INTEGER sz;
-        if (GetFileSizeEx(h, &sz) && sz.QuadPart == sudo_macho_len) {
-            unsigned char *b = malloc(sudo_macho_len);
+        if (GetFileSizeEx(h, &sz) && sz.QuadPart == len) {
+            unsigned char *b = malloc(len);
             DWORD got = 0;
-            same = b && ReadFile(h, b, sudo_macho_len, &got, NULL) && got == sudo_macho_len &&
-                   !memcmp(b, sudo_macho, sudo_macho_len);
+            same = b && ReadFile(h, b, len, &got, NULL) && got == len && !memcmp(b, data, len);
             free(b);
         }
         CloseHandle(h);
@@ -287,8 +288,13 @@ static void install_sudo(void)
     h = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     if (h == INVALID_HANDLE_VALUE) return;
     DWORD w;
-    WriteFile(h, sudo_macho, sudo_macho_len, &w, NULL);
+    WriteFile(h, data, len, &w, NULL);
     CloseHandle(h);
+}
+static void install_sudo(void)
+{
+    install_builtin(L"bin", L"sudo", sudo_macho, sudo_macho_len);
+    install_builtin(L"sbin", L"sysctl", sysctl_macho, sysctl_macho_len);
 }
 
 int main(void)

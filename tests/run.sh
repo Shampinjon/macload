@@ -163,6 +163,11 @@ out=$(cd "$W" && printf 'a\nb\nc\n' | wine "$OLDPWD/$B/vdk.exe" sudo -S -k uidte
     ! echo "$out" | grep -q uid= && [ $c == 1 ] && ok "sudo с неверным паролем: 3 попытки, отказ" || { bad "sudo неверный: '$out' код $c"; }
 out=$(cd "$W" && wine "$OLDPWD/$B/vdk.exe" sudo -k -n uidtest 2>&1 </dev/null); c=$?
 [ "$out" == "sudo: a password is required" ] && [ $c == 1 ] && ok "sudo -n без пароля: отказ" || bad "sudo -n: '$out' код $c"
+# sysctl песочницы: ставится сам, отвечает как Mac
+out=$(cd "$W" && wine "$OLDPWD/$B/vdk.exe" sysctl -n hw.machine 2>&1); c=$?
+[ "$out" == "x86_64" ] && [ -f "$W/root/usr/sbin/sysctl" ] && ok "sysctl: hw.machine = x86_64" || bad "sysctl: '$out' код $c"
+out=$(cd "$W" && wine "$OLDPWD/$B/vdk.exe" sysctl kern.ostype nonexistent.key 2>&1); c=$?
+echo "$out" | grep -q "kern.ostype: Darwin" && echo "$out" | grep -q "unknown oid" && [ $c == 1 ] && ok "sysctl: имя: значение и ошибка неизвестного" || bad "sysctl 2: '$out' код $c"
 # смена пароля sudo: после неё alpine не подходит, новый подходит
 out=$(cd "$W" && printf 'alpine\nнов1\nнов1\n' | wine "$OLDPWD/$B/vdk.exe" sudo -S -k --set-password 2>&1); c=$?
 echo "$out" | grep -q "пароль изменён" && [ $c == 0 ] && ok "sudo --set-password: пароль изменён" || bad "set-password: '$out' код $c"

@@ -701,6 +701,15 @@ static int sysctl_query(const char *name, void *old, size_t *oldlen)
     if (!strcmp(name, "kern.ostype")) return sysctl_out(old, oldlen, "Darwin", 7);
     if (!strcmp(name, "kern.osproductversion")) return sysctl_out(old, oldlen, "14.0", 5);
     if (!strcmp(name, "hw.machine")) return sysctl_out(old, oldlen, "x86_64", 7);
+    if (!strcmp(name, "hw.model")) return sysctl_out(old, oldlen, "Macmini8,1", 11);
+    if (!strcmp(name, "kern.osversion")) return sysctl_out(old, oldlen, "23A344", 7);
+    if (!strcmp(name, "kern.version")) {
+        static const char v[] = "Darwin Kernel Version 23.0.0 (vdk): x86_64";
+        return sysctl_out(old, oldlen, v, sizeof v);
+    }
+    if (!strcmp(name, "hw.cputype")) { i32 = 7; return sysctl_out(old, oldlen, &i32, 4); }
+    if (!strcmp(name, "hw.cpu64bit_capable")) { i32 = 1; return sysctl_out(old, oldlen, &i32, 4); }
+    if (!strcmp(name, "machdep.cpu.brand_string")) return sysctl_out(old, oldlen, "Intel(R) Core(TM) (vdk)", 24);
     if (!strcmp(name, "kern.hostname")) {
         char h[256];
         m_gethostname(h, sizeof h);
