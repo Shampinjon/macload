@@ -163,6 +163,11 @@ out=$(cd "$W" && printf 'a\nb\nc\n' | wine "$OLDPWD/$B/vdk.exe" sudo -S -k uidte
     ! echo "$out" | grep -q uid= && [ $c == 1 ] && ok "sudo с неверным паролем: 3 попытки, отказ" || { bad "sudo неверный: '$out' код $c"; }
 out=$(cd "$W" && wine "$OLDPWD/$B/vdk.exe" sudo -k -n uidtest 2>&1 </dev/null); c=$?
 [ "$out" == "sudo: a password is required" ] && [ $c == 1 ] && ok "sudo -n без пароля: отказ" || bad "sudo -n: '$out' код $c"
+# sw_vers песочницы
+out=$(cd "$W" && wine "$OLDPWD/$B/vdk.exe" sw_vers -productVersion 2>&1); c=$?
+[ "$out" == "26.0" ] && ok "sw_vers -productVersion = 26.0" || bad "sw_vers: '$out' код $c"
+out=$(cd "$W" && wine "$OLDPWD/$B/vdk.exe" sw_vers 2>&1)
+echo "$out" | grep -q "ProductName:.*macOS" && echo "$out" | grep -q "BuildVersion:.*25A354" && ok "sw_vers без ключей: три строки" || bad "sw_vers 2: '$out'"
 # sysctl песочницы: ставится сам, отвечает как Mac
 out=$(cd "$W" && wine "$OLDPWD/$B/vdk.exe" sysctl -n hw.machine 2>&1); c=$?
 [ "$out" == "x86_64" ] && [ -f "$W/root/usr/sbin/sysctl" ] && ok "sysctl: hw.machine = x86_64" || bad "sysctl: '$out' код $c"
