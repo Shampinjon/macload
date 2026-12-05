@@ -409,6 +409,8 @@ SYSV static void   m_clearerr(void *f) { clearerr(U(f)); mf_sync(f); }
 SYSV static int    m_fileno(void *f) { return _fileno(U(f)); }
 SYSV static int    m_fseek(void *f, long long off, int wh) { SYNC_RET(int, _fseeki64(U(f), off, wh)); }  /* long! */
 SYSV static long long m_ftell(void *f) { return _ftelli64(U(f)); }
+SYSV static int m_fgetpos(void *f, long long *pos) { long long p = _ftelli64(U(f)); if (p < 0) return -1; *pos = p; return 0; }
+SYSV static int m_fsetpos(void *f, const long long *pos) { SYNC_RET(int, _fseeki64(U(f), *pos, SEEK_SET)); }
 SYSV static void   m_rewind(void *f) { rewind(U(f)); mf_sync(f); }
 static int unlink_w(const wchar_t *w);
 SYSV static int    m_remove(const char *p)
@@ -565,6 +567,69 @@ int impl_snprintf_chk(uint64_t *regs, uint8_t *ovf)
     char *s = mac_vformat((const char *)regs[4], &va, &n);
     return out_buf((char *)regs[0], (size_t)regs[1], s, n);
 }
+const char *libsys_progname(void);
+static void do_warn(const char *fmt, sysv_va *va, int with_errno)
+{
+    int e = mac_errno;
+    fflush(stdout);
+    fprintf(stderr, "%s: ", libsys_progname());
+    if (fmt) {
+        size_t n; char *s = mac_vformat(fmt, va, &n);
+        fputs(s, stderr);
+        free(s);
+        if (with_errno) fputs(": ", stderr);
+    }
+    if (with_errno) fputs(mac_strerror(e), stderr);
+    fputc('\n', stderr);
+    fflush(stderr);
+}
+int impl_warn(uint64_t *regs, uint8_t *ovf)  { VA_AT(1); do_warn((const char *)regs[0], &va, 1); return 0; }
+int impl_warnx(uint64_t *regs, uint8_t *ovf) { VA_AT(1); do_warn((const char *)regs[0], &va, 0); return 0; }
+int impl_err(uint64_t *regs, uint8_t *ovf)   { VA_AT(2); do_warn((const char *)regs[1], &va, 1); libsys_exit((int)regs[0]); return 0; }
+int impl_errx(uint64_t *regs, uint8_t *ovf)  { VA_AT(2); do_warn((const char *)regs[1], &va, 0); libsys_exit((int)regs[0]); return 0; }
+SYSV static void m_vwarn(const char *fmt, sysv_va *ap)  { do_warn(fmt, ap, 1); }
+SYSV static void m_vwarnx(const char *fmt, sysv_va *ap) { do_warn(fmt, ap, 0); }
+SYSV static void m_verr(int ev, const char *fmt, sysv_va *ap)  { do_warn(fmt, ap, 1); libsys_exit(ev); }
+SYSV static void m_verrx(int ev, const char *fmt, sysv_va *ap) { do_warn(fmt, ap, 0); libsys_exit(ev); }
+
+/* swprintf: wchar_t macOS — 32 бита; форматируем как UTF-8 и переводим обратно */
+int impl_swprintf(uint64_t *regs, uint8_t *ovf)
+{
+    VA_AT(3);
+    uint32_t *out = (uint32_t *)regs[0];
+    size_t cap = (size_t)regs[1];
+    const uint32_t *wf = (const uint32_t *)regs[2];
+    size_t fl = 0;
+    while (wf[fl]) fl++;
+    char *f8 = malloc(fl * 4 + 1), *q = f8;
+    for (size_t i = 0; i < fl; i++) {
+        uint32_t c = wf[i];
+        if (c < 0x80) *q++ = (char)c;
+        else if (c < 0x800) { *q++ = (char)(0xc0 | c >> 6); *q++ = (char)(0x80 | (c & 0x3f)); }
+        else if (c < 0x10000) { *q++ = (char)(0xe0 | c >> 12); *q++ = (char)(0x80 | ((c >> 6) & 0x3f)); *q++ = (char)(0x80 | (c & 0x3f)); }
+        else { *q++ = (char)(0xf0 | c >> 18); *q++ = (char)(0x80 | ((c >> 12) & 0x3f)); *q++ = (char)(0x80 | ((c >> 6) & 0x3f)); *q++ = (char)(0x80 | (c & 0x3f)); }
+    }
+    *q = 0;
+    size_t n; char *s = mac_vformat(f8, &va, &n);
+    free(f8);
+    size_t o = 0;
+    for (size_t i = 0; i < n; ) {
+        unsigned char b = (unsigned char)s[i];
+        uint32_t c; int l;
+        if (b < 0x80) { c = b; l = 1; }
+        else if ((b >> 5) == 6) { c = b & 0x1f; l = 2; }
+        else if ((b >> 4) == 14) { c = b & 0x0f; l = 3; }
+        else { c = b & 0x07; l = 4; }
+        for (int k = 1; k < l && i + (size_t)k < n; k++) c = c << 6 | ((unsigned char)s[i + (size_t)k] & 0x3f);
+        i += (size_t)l;
+        if (o + 1 >= cap) { free(s); if (cap) out[cap - 1] = 0; return -1; }
+        out[o++] = c;
+    }
+    free(s);
+    if (cap) out[o] = 0;
+    return (int)o;
+}
+
 int impl_asprintf(uint64_t *regs, uint8_t *ovf)
 {
     VA_AT(2); size_t n;
@@ -579,7 +644,8 @@ int impl_sscanf(uint64_t *regs, uint8_t *ovf)
 
 /* Точки входа из ассемблера (thunks.S) */
 int thunk_printf(void), thunk_fprintf(void), thunk_sprintf(void), thunk_snprintf(void),
-    thunk_dprintf(void), thunk_sscanf(void), thunk_asprintf(void), thunk_sprintf_chk(void), thunk_snprintf_chk(void);
+    thunk_dprintf(void), thunk_sscanf(void), thunk_asprintf(void),
+    thunk_warn(void), thunk_warnx(void), thunk_err(void), thunk_errx(void), thunk_swprintf(void), thunk_sprintf_chk(void), thunk_snprintf_chk(void);
 void m_chkstk_darwin(void);
 
 /* v-версии получают va_list от приложения: на macOS это указатель на sysv_va */
@@ -604,6 +670,18 @@ SYSV static int m_vsnprintf(char *buf, size_t size, const char *fmt, sysv_va *ap
 {
     size_t n; char *s = mac_vformat(fmt, ap, &n);
     return out_buf(buf, size, s, n);
+}
+SYSV static int m___vsnprintf_chk(char *buf, size_t size, int flag, size_t slen, const char *fmt, sysv_va *ap)
+{
+    if (size > slen) m_abort();
+    size_t n; char *s = mac_vformat(fmt, ap, &n);
+    return out_buf(buf, size, s, n);
+}
+SYSV static int m___vsprintf_chk(char *buf, int flag, size_t slen, const char *fmt, sysv_va *ap)
+{
+    size_t n; char *s = mac_vformat(fmt, ap, &n);
+    if (n >= slen) m_abort();
+    return out_buf(buf, (size_t)-1, s, n);
 }
 SYSV static int m_vasprintf(char **out, const char *fmt, sysv_va *ap)
 {
@@ -892,13 +970,16 @@ static const struct { const char *name; void *addr; } shims[] = {
     F(_snprintf, thunk_snprintf),
     F(_dprintf, thunk_dprintf),
     F(_sscanf, thunk_sscanf), F(_asprintf, thunk_asprintf),
+    F(_warn, thunk_warn), F(_warnx, thunk_warnx), F(_err, thunk_err), F(_errx, thunk_errx), F(_swprintf, thunk_swprintf),
+    F(_vwarn, m_vwarn), F(_vwarnx, m_vwarnx), F(_verr, m_verr), F(_verrx, m_verrx),
     F(___sprintf_chk, thunk_sprintf_chk),
     F(___snprintf_chk, thunk_snprintf_chk),
     F(_vprintf, m_vprintf),
     F(_vfprintf, m_vfprintf),
     F(_vsprintf, m_vsprintf),
     F(_vsnprintf, m_vsnprintf),
-    F(_vasprintf, m_vasprintf),
+    F(_vasprintf, m_vasprintf), F(___vsnprintf_chk, m___vsnprintf_chk), F(___vsprintf_chk, m___vsprintf_chk),
+    F(_fgetpos, m_fgetpos), F(_fsetpos, m_fsetpos), F(__Exit, m__exit),
     F(_vsscanf, m_vsscanf),
     /* POSIX I/O */
     F(_open, m_open),

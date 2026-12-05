@@ -81,6 +81,14 @@ Homebrew — временный источник программ; владел�
   `vdk setup` пока ставит bash/coreutils из Homebrew (проверенный путь), перевод — после проверки
   владельцем. Контрольные суммы (.rmd160/.sig) пока не проверяются. Тест — tests/run.sh (поддельное
   зеркало на python http.server).
+- Недостающие функции libSystem ищем по импортам реальных пакетов: поставить набор портов в тестовую
+  песочницу (`MACLOAD_ROOT=Z:\tmp\...  wine vdk.exe install <порт>`) и запустить
+  `python3 tools/scan_imports.py <корень>` (llvm-nm -m, сравнение с build/libSystem.tbd; суффиксы
+  $DARWIN_EXTSN/$NOCANCEL/$UNIX2003 загрузчик сводит к базовой функции, их считать не надо). Новое
+  реализуется в src/more.c (+ variadic-функции в libsystem.c с thunk в thunks.S). НЕ сделано сознательно:
+  исключения C++ (`__Unwind_*` — заглушки, throw даст terminate; нужен разбор DWARF/compact unwind),
+  kqueue/kevent (cmake через libuv не заработает), pty, SysV shm/sem, CCCryptor, CoreFoundation/
+  Security/IOKit/AppKit (фреймворки — отдельная работа), launchd, ACL, xattr-ные вызовы.
 - команда останется `vdk install <пакет>`; Homebrew-режим не удалять, пока MacPorts не заработает.
 
 ## Ветки и сборки для разработки

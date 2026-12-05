@@ -19,6 +19,10 @@ lldiv_t lldiv(long long, long long);
 unsigned long long mach_absolute_time(void);
 int CC_SHA256_Init(void *); int CC_SHA256_Update(void *, const void *, unsigned); int CC_SHA256_Final(unsigned char *, void *);
 unsigned char *CC_MD5(const void *, unsigned, unsigned char *);
+void CCHmacInit(void *, unsigned, const void *, unsigned long); void CCHmacUpdate(void *, const void *, unsigned long);
+void CCHmacFinal(void *, void *);
+int CCKeyDerivationPBKDF(unsigned, const char *, unsigned long, const unsigned char *, unsigned long, unsigned, unsigned, unsigned char *, unsigned long);
+void warnx(const char *, ...);
 #endif
 
 int main(void)
@@ -48,6 +52,13 @@ int main(void)
     CC_SHA256_Update(ctx, "c", 1);
     CC_SHA256_Final(dg, ctx);
     CC_MD5("abc", 3, md);
+    unsigned char hc[256], hm[32], pk[20];
+    CCHmacInit(hc, 2, "key", 3);
+    CCHmacUpdate(hc, "The quick brown fox ", 20);
+    CCHmacUpdate(hc, "jumps over the lazy dog", 23);
+    CCHmacFinal(hc, hm);
+    CCKeyDerivationPBKDF(2, "password", 8, (const unsigned char *)"salt", 4, 1, 1, pk, 20);
+    warnx("предупреждение %d", 7);
     unsigned long long a = mach_absolute_time(), b = mach_absolute_time();
     int mono = b >= a && a > 0;
 #else
@@ -55,10 +66,17 @@ int main(void)
                              0xb0,0x03,0x61,0xa3,0x96,0x17,0x7a,0x9c,0xb4,0x10,0xff,0x61,0xf2,0x00,0x15,0xad };
     unsigned char md[16] = { 0x90,0x01,0x50,0x98,0x3c,0xd2,0x4f,0xb0,0xd6,0x96,0x3f,0x7d,0x28,0xe1,0x7f,0x72 };
     int mono = 1;
+    unsigned char hm[32] = { 0xf7,0xbc,0x83,0xf4,0x30,0x53,0x84,0x24,0xb1,0x32,0x98,0xe6,0xaa,0x6f,0xb1,0x43,
+                             0xef,0x4d,0x59,0xa1,0x49,0x46,0x17,0x59,0x97,0x47,0x9d,0xbc,0x2d,0x1a,0x3c,0xd8 };
+    unsigned char pk[20] = { 0x0c,0x60,0xc8,0x0f,0x96,0x1f,0x0e,0x71,0xf3,0xa9,0xb5,0x24,0xaf,0x60,0x12,0x06,0x2f,0xe0,0x37,0xa6 };
 #endif
     for (int i = 0; i < 32; i++) printf("%02x", dg[i]);
     puts("");
     for (int i = 0; i < 16; i++) printf("%02x", md[i]);
+    puts("");
+    for (int i = 0; i < 32; i++) printf("%02x", hm[i]);
+    puts("");
+    for (int i = 0; i < 20; i++) printf("%02x", pk[i]);
     printf("\nmono=%d\n", mono);
     return 0;
 }

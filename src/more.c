@@ -358,6 +358,110 @@ SYSV static int m_wcsncasecmp(const mwc *a, const mwc *b, size_t n)
     return n ? (int)wlow(*a) - (int)wlow(*b) : 0;
 }
 
+
+/* ---------- пароль без эха ---------- */
+static char *read_noecho(const char *prompt, char *buf, size_t n)
+{
+    HANDLE in = GetStdHandle(STD_INPUT_HANDLE);
+    DWORD mode = 0;
+    int con = GetConsoleMode(in, &mode);
+    if (prompt) { fputs(prompt, stderr); fflush(stderr); }
+    if (con) SetConsoleMode(in, mode & ~(DWORD)ENABLE_ECHO_INPUT);
+    size_t i = 0;
+    char c;
+    DWORD got;
+    while (ReadFile(in, &c, 1, &got, NULL) && got == 1) {
+        if (c == '\n') break;
+        if (c == '\r') continue;
+        if (i + 1 < n) buf[i++] = c;
+    }
+    buf[i] = 0;
+    if (con) { SetConsoleMode(in, mode); fputc('\n', stderr); fflush(stderr); }
+    return buf;
+}
+SYSV static char *m_getpass(const char *prompt) { static char b[128]; return read_noecho(prompt, b, sizeof b); }
+SYSV static char *m_readpassphrase(const char *prompt, char *buf, size_t n, int flags) { return n ? read_noecho(prompt, buf, n) : NULL; }
+
+/* ---------- HMAC и PBKDF2 (CommonCrypto через BCrypt) ---------- */
+static BCRYPT_ALG_HANDLE g_hmac_alg[6];
+static LPCWSTR const hmac_ids[6] = { L"SHA1", L"MD5", L"SHA256", L"SHA384", L"SHA512", L"SHA256" };   /* kCCHmacAlg* */
+static const int hmac_len[6] = { 20, 16, 32, 48, 64, 28 };
+static BCRYPT_ALG_HANDLE hmac_alg(int a)
+{
+    if (a < 0 || a > 5) return NULL;
+    if (!g_hmac_alg[a] && BCryptOpenAlgorithmProvider(&g_hmac_alg[a], hmac_ids[a], NULL, BCRYPT_ALG_HANDLE_HMAC_FLAG)) return NULL;
+    return g_hmac_alg[a];
+}
+SYSV static void m_CCHmacInit(void *ctx, unsigned alg, const void *key, size_t klen)
+{
+    BCRYPT_HASH_HANDLE h = NULL;
+    BCRYPT_ALG_HANDLE a = hmac_alg((int)alg);
+    if (a) BCryptCreateHash(a, &h, NULL, 0, (PUCHAR)key, (ULONG)klen, 0);
+    memcpy(ctx, &h, sizeof h);
+    ((unsigned *)ctx)[2] = alg;
+}
+SYSV static void m_CCHmacUpdate(void *ctx, const void *d, size_t n) { cc_update(ctx, d, (unsigned long)n); }
+SYSV static void m_CCHmacFinal(void *ctx, void *out)
+{
+    BCRYPT_HASH_HANDLE h;
+    memcpy(&h, ctx, sizeof h);
+    unsigned alg = ((unsigned *)ctx)[2];
+    if (!h || alg > 5) return;
+    unsigned char full[64];
+    BCryptFinishHash(h, full, (ULONG)(alg == 5 ? 32 : hmac_len[alg]), 0);
+    BCryptDestroyHash(h);
+    memset(ctx, 0, sizeof h);
+    memcpy(out, full, (size_t)hmac_len[alg]);
+}
+SYSV static int m_CCKeyDerivationPBKDF(unsigned algo, const char *pw, size_t pwl, const unsigned char *salt, size_t sl,
+                                       unsigned prf, unsigned rounds, unsigned char *dk, size_t dkl)
+{
+    static const int prf2alg[] = { -1, 0, 5, 2, 3, 4 };            /* kCCPRFHmacAlgSHA1=1 ... SHA512=5 */
+    if (algo != 2 || prf < 1 || prf > 5) return -4300;                /* kCCParamError */
+    BCRYPT_ALG_HANDLE a = hmac_alg(prf2alg[prf]);
+    if (!a) return -4305;
+    return BCryptDeriveKeyPBKDF2(a, (PUCHAR)pw, (ULONG)pwl, (PUCHAR)salt, (ULONG)sl, rounds, dk, (ULONG)dkl, 0) ? -4305 : 0;
+}
+
+/* ---------- ещё мелочи ---------- */
+SYSV static long long m_strtonum(const char *s, long long lo, long long hi, const char **err)
+{
+    char *e;
+    errno = 0;
+    long long v = strtoll(s, &e, 10);
+    if (*s == 0 || *e) { if (err) *err = "invalid"; SET_ERRNO(E_INVAL); return 0; }
+    if (v < lo) { if (err) *err = "too small"; SET_ERRNO(34); return 0; }
+    if (v > hi) { if (err) *err = "too large"; SET_ERRNO(34); return 0; }
+    if (err) *err = NULL;
+    return v;
+}
+SYSV static long long m_strtoll_l(const char *s, char **e, int b, void *loc) { return strtoll(s, e, b); }
+SYSV static unsigned long long m_strtoull_l(const char *s, char **e, int b, void *loc) { return strtoull(s, e, b); }
+SYSV static size_t m_strxfrm_l(char *d, const char *s, size_t n, void *loc)
+{
+    size_t l = strlen(s);
+    if (n) { size_t c = l < n - 1 ? l : n - 1; memcpy(d, s, c); d[c] = 0; }
+    return l;
+}
+SYSV static void m_uuid_generate_time(unsigned char *out)
+{
+    BCryptGenRandom(NULL, out, 16, BCRYPT_USE_SYSTEM_PREFERRED_RNG);
+    out[6] = (out[6] & 0x0f) | 0x10;
+    out[8] = (out[8] & 0x3f) | 0x80;
+}
+SYSV static char *m_initstate(unsigned seed, char *state, size_t n) { srand(seed); return state; }
+SYSV static const char *m_macho_arch_name_for_cpu_type(int cpu, int sub) { return cpu == 7 || cpu == 0x1000007 ? "x86_64" : NULL; }
+SYSV static void *m_dbm_open(const char *f, int fl, int mode) { SET_ERRNO(E_NOSYS); return NULL; }
+SYSV static void m__Unwind_Resume(void *ex)
+{
+    fputs("vdk: исключения C++ пока не поддерживаются (вызван _Unwind_Resume)\n", stderr);
+    fflush(stderr);
+    ExitProcess(134);
+}
+SYSV static int m__Unwind_RaiseException(void *ex) { return 5; }     /* _URC_END_OF_STACK: __cxa_throw вызовет terminate */
+static unsigned long long g_vm_page_size = 4096;
+static unsigned g_bootstrap_port;
+
 #define F(sym, fn) { #sym, (void *)(fn) }
 const struct shim_entry more_shims[] = {
     /* float */
@@ -453,5 +557,31 @@ const struct shim_entry more_shims[] = {
     F(_glob$INODE64, m_glob), F(_globfree, m_globfree),
     F(_in6addr_any, g_in6_any), F(_in6addr_loopback, g_in6_loop),
     F(_wcslcpy, m_wcslcpy), F(_wcslcat, m_wcslcat), F(_wcscasecmp, m_wcscasecmp), F(_wcsncasecmp, m_wcsncasecmp),
+    /* вторая партия */
+    F(_getpass, m_getpass), F(_readpassphrase, m_readpassphrase),
+    F(_CCHmacInit, m_CCHmacInit), F(_CCHmacUpdate, m_CCHmacUpdate), F(_CCHmacFinal, m_CCHmacFinal),
+    F(_CCKeyDerivationPBKDF, m_CCKeyDerivationPBKDF),
+    F(_strtonum, m_strtonum), F(_strtoll_l, m_strtoll_l), F(_strtoull_l, m_strtoull_l), F(_strxfrm_l, m_strxfrm_l),
+    F(_uuid_generate_time, m_uuid_generate_time), F(_initstate, m_initstate), F(_setstate, m_initstate),
+    F(_macho_arch_name_for_cpu_type, m_macho_arch_name_for_cpu_type),
+    F(_dbm_open, m_dbm_open), F(_dbm_close, m_zero), F(_dbm_clearerr, m_zero), F(_dbm_error, m_zero),
+    F(_dbm_delete, m_enosys), F(_dbm_fetch, m_enosys), F(_dbm_firstkey, m_enosys), F(_dbm_nextkey, m_enosys), F(_dbm_store, m_enosys),
+    F(__Unwind_Resume, m__Unwind_Resume), F(__Unwind_RaiseException, m__Unwind_RaiseException),
+    F(__Unwind_DeleteException, m_zero), F(__Unwind_Backtrace, m_zero), F(__Unwind_GetIP, m_zero),
+    F(__Unwind_GetIPInfo, m_zero), F(__Unwind_GetLanguageSpecificData, m_zero), F(__Unwind_GetRegionStart, m_zero),
+    F(__Unwind_GetDataRelBase, m_zero), F(__Unwind_GetTextRelBase, m_zero), F(__Unwind_SetGR, m_zero), F(__Unwind_SetIP, m_zero),
+    F(_preadv, m_enosys), F(_pwritev, m_enosys), F(_setpgrp, m_zero), F(_waitid, m_enosys),
+    F(_posix_spawnattr_setbinpref_np, m_zero), F(_fsctl, m_enotsup), F(_crypt, m_enosys_null), F(_getttynam, m_enosys_null),
+    F(_vsyslog, m_zero), F(_setrgid, m_zero), F(_setruid, m_zero), F(_innetgr, m_zero),
+    F(_endfsent, m_zero), F(_setfsent, m_zero), F(_getfsent, m_enosys_null),
+    F(_endhostent, m_zero), F(_sethostent, m_zero), F(_gethostent, m_enosys_null),
+    F(_endnetent, m_zero), F(_setnetent, m_zero), F(_getnetent, m_enosys_null),
+    F(_getnetbyname, m_enosys_null), F(_getnetbyaddr, m_enosys_null),
+    F(_endprotoent, m_zero), F(_setprotoent, m_zero), F(_getprotoent, m_enosys_null),
+    F(_acl_dup, m_enosys_null), F(_acl_from_text, m_enosys_null), F(_acl_to_text, m_enosys_null), F(_acl_valid, m_enotsup),
+    F(_NSLookupAndBindSymbol, m_enosys_null), F(_NSModuleForSymbol, m_enosys_null), F(_NSLibraryNameForModule, m_enosys_null),
+    F(__dyld_shared_cache_contains_path, m_zero),
+    F(_thread_info, m_kern_fail0), F(_task_set_special_port, m_kern_fail0), F(_bootstrap_look_up_per_user, m_kern_fail0),
+    F(_bootstrap_get_root, m_kern_fail0), F(_vm_page_size, &g_vm_page_size), F(_bootstrap_port, &g_bootstrap_port),
     { NULL, NULL }
 };
