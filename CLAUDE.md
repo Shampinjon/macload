@@ -65,6 +65,13 @@ Homebrew — временный источник программ; владел�
   x86_64 (+ darwin_24/25 x86_64 для bash, coreutils, curl, python312; darwin_26 для Intel нет, darwin_27 — только arm64);
   РЕШЕНИЕ ВЛАДЕЛЬЦА: база — macOS Tahoe 26, ядро Darwin 25 (брать darwin_25.x86_64); загрузчик
   представляется как Darwin 25.0.0 / macOS 26.0 (uname, sysctl kern.osrelease/osproductversion);
+- (проверено на bash-5.3.20_0.darwin_25.x86_64.tbz2) внутри архива: `./+CONTENTS` (строки `@pkgdep
+  <порт>-<версия>_<ревизия>`, список файлов с `@comment MD5:`), `+PORTFILE`, `+DESC`, `+STATE`,
+  файлы под `opt/local/...`; tar с расширенными заголовками SCHILY.fflags (игнорировать). Имя архива:
+  `<порт>-<версия>_<рев>[+варианты].darwin_25.x86_64.tbz2`; pkgdep варианты не называет — выбирать
+  по листингу каталога. bash от MacPorts грузится так же, как от Homebrew: libSystem закрыта,
+  остальное — dylib из /opt/local/lib (ncurses, intl, iconv), которые поставятся как зависимости.
+  Следующий шаг: bzip2 + tar-распаковщик в C, разбор @pkgdep, режим `vdk install` через MacPorts.
 - команда останется `vdk install <пакет>`; Homebrew-режим не удалять, пока MacPorts не заработает.
 
 ## Ветки и сборки для разработки
