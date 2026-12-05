@@ -369,6 +369,54 @@ static char *resolve_link(const char *linkpath, const char *target)
     return r;
 }
 
+/* MacPorts: ссылки на файлы пакета, который ставится позже (или ещё не поставлен), ждём в списке */
+static wchar_t *pending_path(const wchar_t *dest)
+{
+    wchar_t *p = malloc(MAX_PATH * 2 * sizeof(wchar_t));
+    swprintf(p, MAX_PATH * 2, L"%ls\\opt\\local\\var\\vdk\\pending-links.txt", dest);
+    return p;
+}
+
+static void pending_add(const wchar_t *dest, const char *path, const char *target)
+{
+    wchar_t *pp = pending_path(dest);
+    make_parents(pp);
+    FILE *f = _wfopen(pp, L"ab");
+    if (f) { fprintf(f, "%s\t%s\n", path, target); fclose(f); }
+    free(pp);
+}
+
+static void pending_retry(const wchar_t *dest)
+{
+    wchar_t *pp = pending_path(dest);
+    FILE *f = _wfopen(pp, L"rb");
+    if (!f) { free(pp); return; }
+    char line[1200], *keep[4096];
+    int nk = 0;
+    while (fgets(line, sizeof line, f)) {
+        line[strcspn(line, "\r\n")] = 0;
+        char *tab = strchr(line, '\t');
+        if (!tab) continue;
+        *tab = 0;
+        wchar_t *src = wjoin(dest, tab + 1), *dst = wjoin(dest, line);
+        int done = !_wcsicmp(src, dst) || (GetFileAttributesW(src) != INVALID_FILE_ATTRIBUTES && copy_tree(src, dst) == 0);
+        free(src); free(dst);
+        if (!done && nk < 4096) {
+            size_t l = strlen(line) + strlen(tab + 1) + 3;
+            keep[nk] = malloc(l);
+            snprintf(keep[nk++], l, "%s\t%s", line, tab + 1);
+        }
+    }
+    fclose(f);
+    if (!nk) DeleteFileW(pp);
+    else if ((f = _wfopen(pp, L"wb"))) {
+        for (int i = 0; i < nk; i++) fprintf(f, "%s\n", keep[i]);
+        fclose(f);
+    }
+    for (int i = 0; i < nk; i++) free(keep[i]);
+    free(pp);
+}
+
 static int untar(const uint8_t *t, size_t n, const wchar_t *dest, int *nfiles, int *nlinks_failed)
 {
     link_t *links = NULL;
@@ -455,7 +503,7 @@ static int untar(const uint8_t *t, size_t n, const wchar_t *dest, int *nfiles, i
         for (int i = 0; i < nl; i++) {
             if (!links[i].path || !links[i].target) continue;
             wchar_t *src = wjoin(dest, links[i].target), *dst = wjoin(dest, links[i].path);
-            if (GetFileAttributesW(src) != INVALID_FILE_ATTRIBUTES && copy_tree(src, dst) == 0) {
+            if (!_wcsicmp(src, dst) || (GetFileAttributesW(src) != INVALID_FILE_ATTRIBUTES && copy_tree(src, dst) == 0)) {
                 free(links[i].path);
                 links[i].path = NULL;
                 progress = 1;
@@ -465,7 +513,12 @@ static int untar(const uint8_t *t, size_t n, const wchar_t *dest, int *nfiles, i
         if (!progress) break;
     }
     for (int i = 0; i < nl; i++) {
-        if (links[i].path) (*nlinks_failed)++;
+        if (links[i].path && *nlinks_failed < 3)
+            fprintf(stderr, "   ссылка не заменена: %s -> %s\n", links[i].path, links[i].target ? links[i].target : "(вне пакета)");
+        if (links[i].path) {
+            (*nlinks_failed)++;
+            if (g_tar_mode && links[i].target) pending_add(dest, links[i].path, links[i].target);
+        }
         free(links[i].path); free(links[i].target);
     }
     free(links);
@@ -1098,13 +1151,16 @@ static int mp_install_one(const char *port, int top)
     int r = untar(tar, tlen, dest, &nfiles, &nbad);
     g_tar_mode = 0;
     free(tar);
+    if (!r) pending_retry(root);
     if (r) { fprintf(stderr, "   %s: ошибка в tar\n", port); free(contents); (top ? g_mp_errors++ : g_mp_dep_errors++); return -1; }
     mp_marker(root, port, L".contents", contents ? contents : "");
     free(contents);
     printf("   установлено: %d файлов -> /opt/local", nfiles);
-    if (nbad) printf(" (ссылок, которые не удалось заменить копиями: %d)", nbad);
+    if (nbad) printf(" (ссылок ждут файлов из других пакетов: %d)", nbad);
     printf("\n");
     fflush(stdout);
+    /* сертификаты openssl — ссылка на curl-ca-bundle, которого нет среди @pkgdep */
+    if (!strncmp(port, "openssl", 7)) { mp_install_one("curl-ca-bundle", 0); pending_retry(root); }
     return 0;
 }
 
