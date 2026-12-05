@@ -95,12 +95,35 @@ static LONG WINAPI crash_handler(EXCEPTION_POINTERS *ep)
     const char *sym = dyld_symbolize(pc, &off, &image);
     if (sym) fprintf(stderr, " = %s+0x%llx в %s", sym, (unsigned long long)off, image);
     else if (image) fprintf(stderr, " в %s", image);
-    else fprintf(stderr, " (вне образов: в macload/CRT)");
+    else {
+        char mn[MAX_PATH] = "?";
+        HMODULE hm = NULL;
+        if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                               (LPCSTR)(uintptr_t)pc, &hm) && hm) {
+            GetModuleFileNameA(hm, mn, MAX_PATH);
+            const char *b = strrchr(mn, '\\');
+            fprintf(stderr, " (вне образов: %s+0x%llx)", b ? b + 1 : mn, (unsigned long long)(pc - (uint64_t)(uintptr_t)hm));
+        } else fprintf(stderr, " (вне образов)");
+    }
     if (er->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && er->NumberParameters >= 2)
         fprintf(stderr, ", %s по адресу %p",
                 er->ExceptionInformation[0] == 0 ? "чтение" : er->ExceptionInformation[0] == 1 ? "запись" : "исполнение",
                 (void *)er->ExceptionInformation[1]);
     fprintf(stderr, "\n");
+    /* Кто вызвал: ищем на стеке адреса возврата в образах Mach-O и в модулях Windows */
+    {
+        uint64_t *sp = (uint64_t *)(uintptr_t)ep->ContextRecord->Rsp;
+        int shown = 0;
+        for (int i = 0; i < 4096 && shown < 8; i++) {
+            uint64_t v;
+            if (IsBadReadPtr(sp + i, 8)) break;
+            v = sp[i];
+            uint64_t o2 = 0; const char *im2 = NULL;
+            const char *s2 = dyld_symbolize(v, &o2, &im2);
+            if (s2) { fprintf(stderr, "  из %s+0x%llx (%s)\n", s2, (unsigned long long)o2, im2); shown++; }
+            else if (im2) { fprintf(stderr, "  из %p в %s\n", (void *)(uintptr_t)v, im2); shown++; }
+        }
+    }
     fflush(stderr);
     exit_signal(sig);
     return EXCEPTION_EXECUTE_HANDLER;
