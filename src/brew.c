@@ -939,11 +939,14 @@ static int mp_find(const char *port, mp_pick_t *pick)
     long st = get_u8(url, NULL, NULL, 1, &html, &len, NULL, 0);
     if (st == 404) { free(html); return -2; }
     if (st != 200 || !html) { free(html); fprintf(stderr, "   %s: зеркало MacPorts ответило HTTP %ld\n", port, st); return -1; }
-    static const int darwins[] = { 25, 24, 23 };
+    /* Архив под x86_64 (25 -> 24 -> 23), затем пакеты без архитектуры (noarch) */
+    static const struct { const char *suffix; int darwin; } sfx[] = {
+        { ".darwin_25.x86_64.tbz2", 25 }, { ".darwin_24.x86_64.tbz2", 24 }, { ".darwin_23.x86_64.tbz2", 23 },
+        { ".darwin_25.noarch.tbz2", 25 }, { ".darwin_24.noarch.tbz2", 24 }, { ".darwin_23.noarch.tbz2", 23 },
+        { ".any_any.noarch.tbz2", 0 }, { ".darwin_any.noarch.tbz2", 0 } };
     size_t pl = strlen(port);
-    for (int di = 0; di < 3; di++) {
-        char suffix[48];
-        snprintf(suffix, sizeof suffix, ".darwin_%d.x86_64.tbz2", darwins[di]);
+    for (int di = 0; di < 8; di++) {
+        const char *suffix = sfx[di].suffix;
         int found = 0;
         for (const char *p = strstr(html, "href=\""); p; p = strstr(p + 6, "href=\"")) {
             const char *a = p + 6, *e = strchr(a, '"');
@@ -967,7 +970,7 @@ static int mp_find(const char *port, mp_pick_t *pick)
             if (!found || mp_cmp_ver(key, pick->ver) > 0) {
                 snprintf(pick->file, sizeof pick->file, "%s", name);
                 snprintf(pick->ver, sizeof pick->ver, "%s", key);
-                pick->darwin = darwins[di];
+                pick->darwin = sfx[di].darwin;
                 found = 1;
             }
         }
@@ -1016,6 +1019,20 @@ static int mp_installed(const wchar_t *root, const char *port)
     return GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES;
 }
 
+/* «gettext-runtime-1.0_0» -> «gettext-runtime»; «libedit-20260512-3.1_0» -> «libedit»: пробуем
+ * отрезать по дефисам справа налево, пока на зеркале не найдётся каталог такого порта */
+static char *mp_dep_port(char *dep)
+{
+    for (size_t i = strlen(dep); i-- > 0; ) {
+        if (dep[i] != '-') continue;
+        dep[i] = 0;
+        mp_pick_t pk;
+        if (mp_find(dep, &pk) != -2) return dep;
+        dep[i] = '-';
+    }
+    return dep;
+}
+
 static char *g_mp_done[512];
 static int g_mp_ndone, g_mp_errors, g_mp_dep_errors;
 
@@ -1023,6 +1040,7 @@ static int g_mp_ndone, g_mp_errors, g_mp_dep_errors;
 static int mp_install_one(const char *port, int top)
 {
     for (int i = 0; i < g_mp_ndone; i++) if (!strcmp(g_mp_done[i], port)) return 0;
+    if (!top && (!strcmp(port, "libcxx") || !strcmp(port, "libgcc"))) return 0;   /* есть в системе (libc++) */
     const wchar_t *root = posixfs_root();
     if (!top && mp_installed(root, port)) return 0;
     if (g_mp_ndone < 512) g_mp_done[g_mp_ndone++] = strdup(port);
@@ -1069,9 +1087,7 @@ static int mp_install_one(const char *port, int top)
         size_t ll = strcspn(p, "\r\n");
         char dep[200];
         snprintf(dep, sizeof dep, "%.*s", (int)(ll < sizeof dep ? ll : sizeof dep - 1), p);
-        char *dash = strrchr(dep, '-');                     /* «gettext-runtime-1.0_0» -> «gettext-runtime» */
-        if (dash) *dash = 0;
-        mp_install_one(dep, 0);
+        mp_install_one(mp_dep_port(dep), 0);
         p += ll;
     }
 

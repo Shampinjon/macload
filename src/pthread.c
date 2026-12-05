@@ -343,6 +343,13 @@ SYSV static int m_pthread_cond_timedwait(mac_cond *c, mac_mutex *m, const mac_ti
     return cond_wait_ms(c, m, ms);
 }
 
+SYSV static int m_pthread_cond_timedwait_relative_np(mac_cond *c, mac_mutex *m, const mac_timespec *rel)
+{
+    int64_t ns = rel->tv_sec * 1000000000LL + rel->tv_nsec;
+    DWORD ms = ns <= 0 ? 0 : (DWORD)((ns + 999999) / 1000000);
+    return cond_wait_ms(c, m, ms);
+}
+
 /* ------------------------------------------------------------------ */
 /* rwlock                                                              */
 /* ------------------------------------------------------------------ */
@@ -579,6 +586,7 @@ const struct shim_entry pthread_shims[] = {
     F(_pthread_cond_broadcast, m_pthread_cond_broadcast),
     F(_pthread_cond_wait, m_pthread_cond_wait),
     F(_pthread_cond_timedwait, m_pthread_cond_timedwait),
+    F(_pthread_cond_timedwait_relative_np, m_pthread_cond_timedwait_relative_np),
     F(_pthread_rwlock_init, m_pthread_rwlock_init),
     F(_pthread_rwlock_destroy, m_pthread_rwlock_destroy),
     F(_pthread_rwlock_rdlock, m_pthread_rwlock_rdlock),

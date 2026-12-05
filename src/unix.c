@@ -307,6 +307,27 @@ static mac_group *group_for(uint32_t gid)
 }
 SYSV static mac_group *m_getgrgid(uint32_t gid) { return group_for(gid); }
 SYSV static mac_group *m_getgrnam(const char *n) { return !strcmp(n, "staff") ? group_for(20) : NULL; }
+SYSV static int group_r(mac_group *src, mac_group *grp, char *buf, size_t len, mac_group **res)
+{
+    *res = NULL;
+    if (!src) return 0;
+    size_t nl = strlen(src->name) + 1, pl = strlen(src->passwd) + 1;
+    if (nl + pl + sizeof(char *) + 8 > len) return 34;            /* ERANGE */
+    char *p = buf;
+    memcpy(p, src->name, nl); grp->name = p; p += nl;
+    memcpy(p, src->passwd, pl); grp->passwd = p; p += pl;
+    p = (char *)(((uintptr_t)p + 7) & ~(uintptr_t)7);
+    if ((size_t)(p - buf) + sizeof(char *) > len) return 34;
+    ((char **)p)[0] = NULL;
+    grp->mem = (char **)p;
+    grp->gid = src->gid;
+    *res = grp;
+    return 0;
+}
+SYSV static int m_getgrgid_r(uint32_t gid, mac_group *grp, char *buf, size_t len, mac_group **res)
+{ return group_r(group_for(gid), grp, buf, len, res); }
+SYSV static int m_getgrnam_r(const char *n, mac_group *grp, char *buf, size_t len, mac_group **res)
+{ return group_r(!strcmp(n, "staff") ? group_for(20) : NULL, grp, buf, len, res); }
 SYSV static mac_group *m_getgrent(void) { return g_grent_pos++ == 0 ? group_for(20) : NULL; }
 SYSV static void m_setgrent(void) { g_grent_pos = 0; }
 SYSV static void m_endgrent(void) { g_grent_pos = 0; }
@@ -810,7 +831,7 @@ const struct shim_entry unix_shims[] = {
     F(_getrlimit, m_getrlimit), F(_setrlimit, m_setrlimit), F(_getrusage, m_getrusage),
     F(_times, m_times), F(_confstr, m_confstr), F(_gethostname, m_gethostname),
     F(_getdtablesize, m_getdtablesize), F(_tzset, m_tzset), F(_uname, m_uname),
-    F(_getgrgid, m_getgrgid), F(_getgrnam, m_getgrnam), F(_getgrent, m_getgrent),
+    F(_getgrgid_r, m_getgrgid_r), F(_getgrnam_r, m_getgrnam_r), F(_getgrgid, m_getgrgid), F(_getgrnam, m_getgrnam), F(_getgrent, m_getgrent),
     F(_setgrent, m_setgrent), F(_endgrent, m_endgrent), F(_getgroups, m_getgroups),
     F(_setuid, m_setuid), F(_setgid, m_setgid), F(_seteuid, m_seteuid), F(_setegid, m_setegid),
     F(_setreuid, m_setreuid), F(_setregid, m_setregid), F(_initgroups, m_initgroups),

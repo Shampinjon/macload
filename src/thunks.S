@@ -45,6 +45,7 @@ SYSV_VARIADIC thunk_sprintf,  impl_sprintf
 SYSV_VARIADIC thunk_snprintf, impl_snprintf
 SYSV_VARIADIC thunk_dprintf,  impl_dprintf
 SYSV_VARIADIC thunk_sscanf,   impl_sscanf
+SYSV_VARIADIC thunk_asprintf, impl_asprintf
 SYSV_VARIADIC thunk_sprintf_chk,  impl_sprintf_chk
 SYSV_VARIADIC thunk_snprintf_chk, impl_snprintf_chk
 

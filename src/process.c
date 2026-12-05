@@ -923,6 +923,62 @@ void proc_init(void)
     free(p);
 }
 
+
+/* ------------------------------------------------------------------ */
+/* system, popen, pclose: через /bin/sh -c                             */
+/* ------------------------------------------------------------------ */
+
+SYSV static int m_system(const char *cmd)
+{
+    if (!cmd) return 1;                      /* оболочка есть */
+    char *argv[] = { "sh", "-c", (char *)cmd, NULL };
+    int pid = 0, st = 0;
+    int e = m_posix_spawn(&pid, "/bin/sh", NULL, NULL, argv, libsys_environ());
+    if (e == M_ENOENT) e = m_posix_spawn(&pid, "/usr/local/bin/bash", NULL, NULL, argv, libsys_environ());
+    if (e) { st = 127 << 8; return st; }
+    if (do_wait(pid, &st, 0, NULL) < 0) return -1;
+    return st;
+}
+
+static struct { void *f; int pid; } g_popen[64];
+
+SYSV static void *m_popen(const char *cmd, const char *mode)
+{
+    if (!cmd || !mode || (mode[0] != 'r' && mode[0] != 'w')) { SET_ERRNO(M_EINVAL); return NULL; }
+    int rd = mode[0] == 'r', fds[2];
+    if (m_pipe(fds) < 0) return NULL;
+    int mine = rd ? fds[0] : fds[1], theirs = rd ? fds[1] : fds[0], target = rd ? 1 : 0;
+    spawn_fa *fa = NULL;
+    m_posix_spawn_file_actions_init(&fa);
+    m_posix_spawn_file_actions_adddup2(&fa, theirs, target);
+    m_posix_spawn_file_actions_addclose(&fa, mine);
+    if (theirs != target) m_posix_spawn_file_actions_addclose(&fa, theirs);
+    char *argv[] = { "sh", "-c", (char *)cmd, NULL };
+    int pid = 0;
+    int e = m_posix_spawn(&pid, "/bin/sh", &fa, NULL, argv, libsys_environ());
+    free(fa->a); free(fa);
+    _close(theirs);
+    if (e) { _close(mine); SET_ERRNO(e); return NULL; }
+    FILE *u = _fdopen(mine, rd ? "rb" : "wb");
+    if (!u) { _close(mine); SET_ERRNO(M_EBADF); return NULL; }
+    void *f = mf_wrap(u, mode);
+    for (int i = 0; i < 64; i++) if (!g_popen[i].f) { g_popen[i].f = f; g_popen[i].pid = pid; break; }
+    return f;
+}
+
+SYSV static int m_pclose(void *f)
+{
+    int pid = 0;
+    for (int i = 0; i < 64; i++) if (g_popen[i].f == f) { pid = g_popen[i].pid; g_popen[i].f = NULL; }
+    FILE *u = mf_u(f);
+    if (!u || !pid) { SET_ERRNO(M_ECHILD); return -1; }
+    fclose(u);
+    mf_release(f);
+    int st = 0;
+    if (do_wait(pid, &st, 0, NULL) < 0) return -1;
+    return st;
+}
+
 #define F(sym, fn) { #sym, (void *)(fn) }
 const struct shim_entry process_shims[] = {
     F(_fork, m_fork), F(_vfork, m_fork),
@@ -943,6 +999,7 @@ const struct shim_entry process_shims[] = {
     F(_posix_spawnattr_getpgroup, m_posix_spawnattr_getpgroup),
     F(_posix_spawnattr_setsigmask, m_posix_spawnattr_setsigmask),
     F(_posix_spawnattr_setsigdefault, m_posix_spawnattr_setsigdefault),
+    F(_system, m_system), F(_popen, m_popen), F(_pclose, m_pclose),
     F(_waitpid, m_waitpid), F(_wait, m_wait), F(_wait3, m_wait3), F(_wait4, m_wait4),
     F(_kill, m_kill), F(_killpg, m_killpg),
     F(_getppid, m_getppid), F(_getpgrp, m_getpgrp), F(_getpgid, m_getpgid),

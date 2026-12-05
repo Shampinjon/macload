@@ -104,10 +104,25 @@ SYSV static int m_atexit(mac_vfn f)
     return 0;
 }
 
+/* __cxa_atexit(fn, arg, dso): деструкторы C++ (static) и thread-local */
+typedef struct { void *fn, *arg; } cxa_entry;
+static cxa_entry cxa_fns[256];
+static int n_cxa;
+SYSV static int m___cxa_atexit(void *fn, void *arg, void *dso)
+{
+    if (n_cxa >= 256) return -1;
+    cxa_fns[n_cxa].fn = fn;
+    cxa_fns[n_cxa++].arg = arg;
+    return 0;
+}
+SYSV static void m___cxa_finalize(void *dso) {}
+SYSV static int m___tlv_atexit(void *fn, void *arg) { return m___cxa_atexit(fn, arg, NULL); }
+
 void libsys_exit(int code)
 {
     trace_note("=== exit(%d)", code);
     while (n_atexit > 0) atexit_fns[--n_atexit]();
+    while (n_cxa > 0) { cxa_entry e = cxa_fns[--n_cxa]; sysv_call2(e.fn, e.arg, NULL); }
     fflush(NULL);
     exit(code);
 }
@@ -550,6 +565,12 @@ int impl_snprintf_chk(uint64_t *regs, uint8_t *ovf)
     char *s = mac_vformat((const char *)regs[4], &va, &n);
     return out_buf((char *)regs[0], (size_t)regs[1], s, n);
 }
+int impl_asprintf(uint64_t *regs, uint8_t *ovf)
+{
+    VA_AT(2); size_t n;
+    *(char **)regs[0] = mac_vformat((const char *)regs[1], &va, &n);
+    return (int)n;
+}
 int impl_sscanf(uint64_t *regs, uint8_t *ovf)
 {
     VA_AT(2);
@@ -558,7 +579,7 @@ int impl_sscanf(uint64_t *regs, uint8_t *ovf)
 
 /* Точки входа из ассемблера (thunks.S) */
 int thunk_printf(void), thunk_fprintf(void), thunk_sprintf(void), thunk_snprintf(void),
-    thunk_dprintf(void), thunk_sscanf(void), thunk_sprintf_chk(void), thunk_snprintf_chk(void);
+    thunk_dprintf(void), thunk_sscanf(void), thunk_asprintf(void), thunk_sprintf_chk(void), thunk_snprintf_chk(void);
 void m_chkstk_darwin(void);
 
 /* v-версии получают va_list от приложения: на macOS это указатель на sysv_va */
@@ -770,7 +791,8 @@ static const struct { const char *name; void *addr; } shims[] = {
     F(_exit, m_exit),
     F(__exit, m__exit),
     F(_abort, m_abort),
-    F(_atexit, m_atexit),
+    F(_atexit, m_atexit), F(___cxa_atexit, m___cxa_atexit), F(___cxa_finalize, m___cxa_finalize),
+    F(__tlv_atexit, m___tlv_atexit),
     F(_getenv, m_getenv),
     F(_setenv, m_setenv),
     F(_unsetenv, m_unsetenv),
@@ -869,7 +891,7 @@ static const struct { const char *name; void *addr; } shims[] = {
     F(_sprintf, thunk_sprintf),
     F(_snprintf, thunk_snprintf),
     F(_dprintf, thunk_dprintf),
-    F(_sscanf, thunk_sscanf),
+    F(_sscanf, thunk_sscanf), F(_asprintf, thunk_asprintf),
     F(___sprintf_chk, thunk_sprintf_chk),
     F(___snprintf_chk, thunk_snprintf_chk),
     F(_vprintf, m_vprintf),
@@ -917,7 +939,7 @@ static void *shim_lookup_exact(const char *name)
     for (const struct shim_entry *e = posixfs_shims; e->name; e++)
         if (!strcmp(e->name, name)) return e->addr;
     const struct shim_entry *const more[] = {
-        sock_shims, at_shims, process_shims, signal_shims, tty_shims, unix_shims, unix_shims2, wchar_shims, regex_shims, iconv_shims, getopt_shims
+        sock_shims, at_shims, process_shims, signal_shims, tty_shims, unix_shims, unix_shims2, wchar_shims, regex_shims, iconv_shims, getopt_shims, more_shims
     };
     for (size_t t = 0; t < sizeof more / sizeof more[0]; t++)
         for (const struct shim_entry *e = more[t]; e->name; e++)

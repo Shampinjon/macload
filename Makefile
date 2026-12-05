@@ -15,7 +15,7 @@ MACLDFLAGS = -arch x86_64 -platform_version macos 11.0 11.0 -L build -lSystem
 B = build
 CSRC = src/main.c src/loader.c src/libsystem.c src/pthread.c src/libc_extra.c src/posixfs.c src/dyld.c \
        src/process.c src/vmem.c src/signals.c src/tty.c src/unix.c src/wchar.c src/regex.c \
-       src/iconv.c src/sock.c src/atfuncs.c src/macfile.c src/getopt.c src/bzip2.c src/trace.c src/brew.c src/update.c src/mac_printf.c
+       src/iconv.c src/sock.c src/atfuncs.c src/macfile.c src/getopt.c src/more.c src/bzip2.c src/trace.c src/brew.c src/update.c src/mac_printf.c
 SRC = $(CSRC) src/thunks.S
 OBJCOPY ?= x86_64-w64-mingw32-objcopy
 OBJS = $(patsubst src/%.c,$(B)/obj/%.o,$(CSRC)) $(B)/obj/thunks.o $(B)/obj/sudo_bin.o $(B)/obj/sysctl_bin.o
@@ -55,7 +55,7 @@ $(B)/obj/sysctl_bin.o: $(B)/sysctl_bin.c | $(B)/obj
 $(B)/vdk.exe: $(OBJS) | $(B)
 	$(WINCC) -o $@ $(OBJS) $(WINLIBS) -Wl,--disable-dynamicbase,--disable-high-entropy-va
 
-TBD_SRC = src/libsystem.c src/pthread.c src/libc_extra.c src/posixfs.c src/dyld.c src/process.c \
+TBD_SRC = src/more.c src/libsystem.c src/pthread.c src/libc_extra.c src/posixfs.c src/dyld.c src/process.c \
           src/signals.c src/tty.c src/unix.c src/wchar.c src/regex.c src/iconv.c src/sock.c src/atfuncs.c src/getopt.c
 $(B)/libSystem.tbd: $(TBD_SRC) tools/gen_tbd.sh | $(B)
 	tools/gen_tbd.sh "$(TBD_SRC)" _swapon > $@
