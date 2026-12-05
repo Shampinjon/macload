@@ -71,7 +71,16 @@ Homebrew — временный источник программ; владел�
   `<порт>-<версия>_<рев>[+варианты].darwin_25.x86_64.tbz2`; pkgdep варианты не называет — выбирать
   по листингу каталога. bash от MacPorts грузится так же, как от Homebrew: libSystem закрыта,
   остальное — dylib из /opt/local/lib (ncurses, intl, iconv), которые поставятся как зависимости.
-  Следующий шаг: bzip2 + tar-распаковщик в C, разбор @pkgdep, режим `vdk install` через MacPorts.
+  СДЕЛАНО (0.0.6): src/bzip2.c (свой bunzip2, проверен на реальных архивах), режим tar для MacPorts
+  (g_tar_mode, пути от корня, абсолютные ссылки /opt/local/... — внутри корня), в brew.c раздел
+  «MacPorts»: mp_find (листинг каталога порта на зеркале, darwin 25 -> 24 -> 23, самая новая версия),
+  зависимости по @pkgdep из +CONTENTS ставятся ДО распаковки пакета, метка установки
+  /opt/local/var/vdk/<порт>.contents. `vdk install` = pkg_install: сначала MacPorts, если порта нет
+  (404) — Homebrew; `MACLOAD_USE_BREW=1` — только Homebrew; `--brew` — всегда Homebrew;
+  зеркало — `MACLOAD_MACPORTS_MIRROR`. PATH теперь начинается с /opt/local/bin:/opt/local/sbin.
+  `vdk setup` пока ставит bash/coreutils из Homebrew (проверенный путь), перевод — после проверки
+  владельцем. Контрольные суммы (.rmd160/.sig) пока не проверяются. Тест — tests/run.sh (поддельное
+  зеркало на python http.server).
 - команда останется `vdk install <пакет>`; Homebrew-режим не удалять, пока MacPorts не заработает.
 
 ## Ветки и сборки для разработки

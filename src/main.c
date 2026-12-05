@@ -346,7 +346,7 @@ int main(void)
     }
     if (argc >= 2 && (!strcmp(argv[1], "install") || !strcmp(argv[1], "--brew"))) {
         if (argc < 3) { fprintf(stderr, "vdk: укажите пакет: vdk install git\n"); return 2; }
-        return brew_install(argv[2]);
+        return !strcmp(argv[1], "install") ? pkg_install(argv[2]) : brew_install(argv[2]);
     }
     if (argc >= 2 && (!strcmp(argv[1], "setup") || !strcmp(argv[1], "--setup"))) return brew_setup();
     if (argc >= 2 && !strcmp(argv[1], "info")) {                 /* vdk info программа = --dump */

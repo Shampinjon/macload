@@ -18,6 +18,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <ctype.h>
 #include "loader.h"
 #include "net.h"
 
@@ -299,6 +300,9 @@ static int copy_tree(const wchar_t *src, const wchar_t *dst)
 
 typedef struct { char *path, *target; int hard; } link_t;
 
+/* Режим пути в архиве: 0 — Homebrew («имя/версия/остаток»), 1 — MacPorts (путь от корня, «./opt/local/...») */
+static int g_tar_mode;
+
 static uint64_t tar_num(const uint8_t *p, int n)
 {
     if (p[0] & 0x80) {                       /* base-256 (GNU) */
@@ -325,14 +329,28 @@ static const char *strip2(const char *p)
     return *p ? p : NULL;
 }
 
+/* MacPorts: «./opt/local/x» -> «opt/local/x»; служебные «+CONTENTS» и т.п. и опасные пути — NULL */
+static const char *strip_mp(const char *p)
+{
+    while (p[0] == '.' && p[1] == '/') p += 2;
+    while (*p == '/') p++;
+    if (!*p || !strcmp(p, ".") || p[0] == '+' || strstr(p, "../") || !strcmp(p, "..")) return NULL;
+    return p;
+}
+static const char *strip_any(const char *p) { return g_tar_mode ? strip_mp(p) : strip2(p); }
+
 /* Нормализовать «каталог ссылки + цель» в путь внутри пакета (NULL — выходит наружу) */
 static char *resolve_link(const char *linkpath, const char *target)
 {
-    if (target[0] == '/') return NULL;
     char *buf = malloc(strlen(linkpath) + strlen(target) + 2);
     strcpy(buf, linkpath);
     char *sl = strrchr(buf, '/');
     if (sl) sl[1] = 0; else buf[0] = 0;
+    if (target[0] == '/') {                    /* MacPorts: абсолютная цель /opt/local/... — внутри корня */
+        if (!g_tar_mode) { free(buf); return NULL; }
+        buf[0] = 0;
+        while (*target == '/') target++;
+    }
     strcat(buf, target);
     /* разбор компонентов */
     char *parts[256];
@@ -408,7 +426,7 @@ static int untar(const uint8_t *t, size_t n, const wchar_t *dest, int *nfiles, i
         const char *path = pax_path ? pax_path : gnu_long ? gnu_long : name;
         const char *target = pax_link ? pax_link : gnu_link ? gnu_link : lname;
 
-        const char *rel = strip2(path);
+        const char *rel = strip_any(path);
         if (rel) {
             if (type == '0' || type == '\0' || type == '7') {
                 wchar_t *w = wjoin(dest, rel);
@@ -423,7 +441,7 @@ static int untar(const uint8_t *t, size_t n, const wchar_t *dest, int *nfiles, i
                 if (nl == cap) links = realloc(links, (cap = cap ? cap * 2 : 64) * sizeof *links);
                 links[nl].path = strdup(rel);
                 links[nl].hard = type == '1';
-                if (type == '1') { const char *tr = strip2(target); links[nl].target = tr ? strdup(tr) : NULL; }
+                if (type == '1') { const char *tr = strip_any(target); links[nl].target = tr ? strdup(tr) : NULL; }
                 else links[nl].target = resolve_link(rel, target);
                 nl++;
             }
@@ -879,4 +897,221 @@ int brew_install(const char *package)
     }
     printf("Готово. Программы пакета запускаются по имени: macload <имя>\n");
     return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* MacPorts: готовые архивы .tbz2 с зеркала, префикс /opt/local        */
+/* ------------------------------------------------------------------ */
+
+uint8_t *bunzip2(const uint8_t *in, size_t inlen, size_t *outlen);
+
+static const char *mp_mirror(void)
+{
+    const char *r = getenv("MACLOAD_MACPORTS_MIRROR");
+    return r && *r ? r : "https://mirror.fcix.net/macports/packages";
+}
+
+/* Сравнение версий вида «5.3.20_0»: числа — как числа, остальное — по символам */
+static int mp_cmp_ver(const char *a, const char *b)
+{
+    while (*a && *b) {
+        if (isdigit((unsigned char)*a) && isdigit((unsigned char)*b)) {
+            unsigned long long x = strtoull(a, (char **)&a, 10), y = strtoull(b, (char **)&b, 10);
+            if (x != y) return x < y ? -1 : 1;
+        } else {
+            if (*a != *b) return (unsigned char)*a < (unsigned char)*b ? -1 : 1;
+            a++; b++;
+        }
+    }
+    return *a ? 1 : *b ? -1 : 0;
+}
+
+/* Имя файла архива (без каталога): версия-ревизия[+варианты] из «порт-версия_рев+вар.darwin_N.x86_64.tbz2» */
+typedef struct { char file[320]; char ver[160]; int darwin; } mp_pick_t;
+
+/* Найти в листинге каталога порта самый новый архив для x86_64; 0 — нашли, -1 — нет, -2 — нет такого порта */
+static int mp_find(const char *port, mp_pick_t *pick)
+{
+    char url[600];
+    snprintf(url, sizeof url, "%s/%s/", mp_mirror(), port);
+    char *html = NULL;
+    size_t len = 0;
+    long st = get_u8(url, NULL, NULL, 1, &html, &len, NULL, 0);
+    if (st == 404) { free(html); return -2; }
+    if (st != 200 || !html) { free(html); fprintf(stderr, "   %s: зеркало MacPorts ответило HTTP %ld\n", port, st); return -1; }
+    static const int darwins[] = { 25, 24, 23 };
+    size_t pl = strlen(port);
+    for (int di = 0; di < 3; di++) {
+        char suffix[48];
+        snprintf(suffix, sizeof suffix, ".darwin_%d.x86_64.tbz2", darwins[di]);
+        int found = 0;
+        for (const char *p = strstr(html, "href=\""); p; p = strstr(p + 6, "href=\"")) {
+            const char *a = p + 6, *e = strchr(a, '"');
+            if (!e || (size_t)(e - a) >= 300) continue;
+            char name[320];
+            size_t k = 0;
+            for (const char *q = a; q < e && k < sizeof name - 1; q++) {          /* %2B -> + */
+                if (q[0] == '%' && q + 2 < e + 0 && !strncmp(q + 1, "2B", 2)) { name[k++] = '+'; q += 2; }
+                else name[k++] = *q;
+            }
+            name[k] = 0;
+            if (strncmp(name, port, pl) || name[pl] != '-' || !isdigit((unsigned char)name[pl + 1])) continue;
+            size_t nl = strlen(name), sl = strlen(suffix);
+            if (nl < sl || strcmp(name + nl - sl, suffix)) continue;
+            char ver[160];
+            snprintf(ver, sizeof ver, "%.*s", (int)(nl - sl - pl - 1), name + pl + 1);
+            char key[160];                                   /* версия_рев без «+вариантов» */
+            snprintf(key, sizeof key, "%s", ver);
+            char *plus = strchr(key, '+');
+            if (plus) *plus = 0;
+            if (!found || mp_cmp_ver(key, pick->ver) > 0) {
+                snprintf(pick->file, sizeof pick->file, "%s", name);
+                snprintf(pick->ver, sizeof pick->ver, "%s", key);
+                pick->darwin = darwins[di];
+                found = 1;
+            }
+        }
+        if (found) { free(html); return 0; }
+    }
+    free(html);
+    return -1;
+}
+
+/* Найти запись в tar по имени (без распаковки): «+CONTENTS» -> копия содержимого */
+static char *tar_find(const uint8_t *t, size_t n, const char *want)
+{
+    size_t off = 0;
+    while (off + 512 <= n) {
+        const uint8_t *h = t + off;
+        if (!h[0]) break;
+        uint64_t size = tar_num(h + 124, 12);
+        char name[101];
+        snprintf(name, sizeof name, "%.100s", h);
+        const char *nm = name;
+        while (nm[0] == '.' && nm[1] == '/') nm += 2;
+        if (h[156] != 'x' && h[156] != 'g' && !strcmp(nm, want) && off + 512 + size <= n) {
+            char *r = malloc(size + 1);
+            memcpy(r, h + 512, size);
+            r[size] = 0;
+            return r;
+        }
+        off += 512 + ((size + 511) & ~(uint64_t)511);
+    }
+    return NULL;
+}
+
+static void mp_marker(const wchar_t *root, const char *port, const wchar_t *what, const char *data)
+{
+    wchar_t *wp = u8_to_w(port), path[MAX_PATH * 2];
+    swprintf(path, MAX_PATH * 2, L"%ls\\opt\\local\\var\\vdk\\%ls%ls", root, wp, what);
+    free(wp);
+    write_file(path, (const uint8_t *)data, strlen(data));
+}
+
+static int mp_installed(const wchar_t *root, const char *port)
+{
+    wchar_t *wp = u8_to_w(port), path[MAX_PATH * 2];
+    swprintf(path, MAX_PATH * 2, L"%ls\\opt\\local\\var\\vdk\\%ls.contents", root, wp);
+    free(wp);
+    return GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES;
+}
+
+static char *g_mp_done[512];
+static int g_mp_ndone, g_mp_errors, g_mp_dep_errors;
+
+/* 0 — готово, -1 — ошибка, -2 — такого порта нет в MacPorts */
+static int mp_install_one(const char *port, int top)
+{
+    for (int i = 0; i < g_mp_ndone; i++) if (!strcmp(g_mp_done[i], port)) return 0;
+    const wchar_t *root = posixfs_root();
+    if (!top && mp_installed(root, port)) return 0;
+    if (g_mp_ndone < 512) g_mp_done[g_mp_ndone++] = strdup(port);
+
+    printf("== %s: ищу сборку в MacPorts...\n", port);
+    fflush(stdout);
+    mp_pick_t pick;
+    int fr = mp_find(port, &pick);
+    if (fr == -2) { if (top) return -2; fprintf(stderr, "   %s: такого порта нет в MacPorts\n", port); g_mp_dep_errors++; return -1; }
+    if (fr < 0) {
+        if (fr == -1) fprintf(stderr, "   %s: сборки для Intel (darwin 23-25) не нашлось\n", port);
+        (top ? g_mp_errors++ : g_mp_dep_errors++);
+        return -1;
+    }
+    printf("   версия %s (darwin_%d), загрузка...\n", pick.ver, pick.darwin);
+    fflush(stdout);
+
+    char url[700], *body = NULL;
+    size_t len = 0;
+    snprintf(url, sizeof url, "%s/%s/%s", mp_mirror(), port, pick.file);
+    /* «+» в имени файла для сервера — %2B */
+    char eurl[800];
+    size_t k = 0;
+    for (const char *q = url; *q && k < sizeof eurl - 4; q++) {
+        if (*q == '+') { memcpy(eurl + k, "%2B", 3); k += 3; } else eurl[k++] = *q;
+    }
+    eurl[k] = 0;
+    long st = get_u8(eurl, NULL, NULL, 1, &body, &len, NULL, 0);
+    if (st != 200 || !body) {
+        fprintf(stderr, "   %s: не удалось скачать (HTTP %ld)\n", port, st);
+        free(body);
+        (top ? g_mp_errors++ : g_mp_dep_errors++);
+        return -1;
+    }
+    size_t tlen = 0;
+    uint8_t *tar = bunzip2((const uint8_t *)body, len, &tlen);
+    free(body);
+    if (!tar) { fprintf(stderr, "   %s: архив повреждён (bzip2)\n", port); (top ? g_mp_errors++ : g_mp_dep_errors++); return -1; }
+
+    /* Сначала зависимости: ссылки внутри пакета на их файлы должны уже существовать */
+    char *contents = tar_find(tar, tlen, "+CONTENTS");
+    for (const char *p = contents; p && (p = strstr(p, "@pkgdep ")); ) {
+        p += 8;
+        size_t ll = strcspn(p, "\r\n");
+        char dep[200];
+        snprintf(dep, sizeof dep, "%.*s", (int)(ll < sizeof dep ? ll : sizeof dep - 1), p);
+        char *dash = strrchr(dep, '-');                     /* «gettext-runtime-1.0_0» -> «gettext-runtime» */
+        if (dash) *dash = 0;
+        mp_install_one(dep, 0);
+        p += ll;
+    }
+
+    wchar_t dest[MAX_PATH * 2];
+    swprintf(dest, MAX_PATH * 2, L"%ls", root);
+    int nfiles = 0, nbad = 0;
+    g_tar_mode = 1;
+    int r = untar(tar, tlen, dest, &nfiles, &nbad);
+    g_tar_mode = 0;
+    free(tar);
+    if (r) { fprintf(stderr, "   %s: ошибка в tar\n", port); free(contents); (top ? g_mp_errors++ : g_mp_dep_errors++); return -1; }
+    mp_marker(root, port, L".contents", contents ? contents : "");
+    free(contents);
+    printf("   установлено: %d файлов -> /opt/local", nfiles);
+    if (nbad) printf(" (ссылок, которые не удалось заменить копиями: %d)", nbad);
+    printf("\n");
+    fflush(stdout);
+    return 0;
+}
+
+int macports_install(const char *port)
+{
+    g_mp_errors = g_mp_dep_errors = 0;
+    int r = mp_install_one(port, 1);
+    if (r == -2) return -2;
+    if (g_mp_dep_errors)
+        fprintf(stderr, "vdk: не установились некоторые зависимости (%d) — программа может не запуститься\n", g_mp_dep_errors);
+    if (g_mp_errors) { fprintf(stderr, "vdk: не всё установилось (ошибок: %d)\n", g_mp_errors); return 1; }
+    printf("Готово. Программы пакета лежат в /opt/local/bin и запускаются по имени: vdk <имя>\n");
+    return 0;
+}
+
+/* vdk install: сначала MacPorts, если порта нет — Homebrew */
+int pkg_install(const char *name)
+{
+    const char *force = getenv("MACLOAD_USE_BREW");
+    if (!force || !*force) {
+        int r = macports_install(name);
+        if (r != -2) return r;
+        printf("Пакета %s нет в MacPorts, пробую Homebrew...\n", name);
+    }
+    return brew_install(name);
 }

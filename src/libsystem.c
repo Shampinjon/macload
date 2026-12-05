@@ -164,7 +164,7 @@ static void env_init(void)
     for (int i = 0; i < n_env; i++) if (!strncmp(mac_environ[i], "PATH=", 5)) pi_ = i;
     if (pi_ < 0) {
         if (n_env + 2 >= cap_env) mac_environ = realloc(mac_environ, (cap_env += 4) * sizeof(char *));
-        mac_environ[n_env++] = strdup("PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin");
+        mac_environ[n_env++] = strdup("PATH=/opt/local/bin:/opt/local/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin");
         mac_environ[n_env] = NULL;
     }
 }

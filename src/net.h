@@ -24,5 +24,7 @@ int  sha256_hex(const void *data, size_t len, char hex[65]);
 
 /* brew.c */
 int  brew_install(const char *package);
+int  pkg_install(const char *name);       /* MacPorts, если порта нет — Homebrew */
+int  macports_install(const char *port);
 int  brew_setup(void);
 #endif

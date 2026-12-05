@@ -918,8 +918,8 @@ void proc_init(void)
     wchar_t *p = n ? malloc(n * sizeof(wchar_t)) : NULL;
     if (p && GetEnvironmentVariableW(L"PATH", p, n) && (wcschr(p, L';') || wcschr(p, L'\\'))) {
         SetEnvironmentVariableW(L"MACLOAD_WINPATH", p);
-        SetEnvironmentVariableW(L"PATH", L"/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin");
-    } else if (!n) SetEnvironmentVariableW(L"PATH", L"/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin");
+        SetEnvironmentVariableW(L"PATH", L"/opt/local/bin:/opt/local/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin");
+    } else if (!n) SetEnvironmentVariableW(L"PATH", L"/opt/local/bin:/opt/local/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin");
     free(p);
 }
 

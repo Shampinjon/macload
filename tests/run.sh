@@ -199,6 +199,32 @@ mkdir -p "$W/old"; cp "$B/vdk.exe" "$W/old/macload.exe"
 (cd "$W/old" && wine ./macload.exe info "$OLDPWD/$B/tests/hello.macho" >/dev/null 2>&1) || true
 [ -f "$W/old/vdk.exe" ] && [ ! -f "$W/old/macload.exe" ] && ok "macload.exe переименовывается в vdk.exe" || bad "переименование macload.exe: $(ls $W/old)"
 
+# MacPorts: поддельное зеркало (листинг каталога + .tbz2): зависимость @pkgdep, ссылки как копии, +CONTENTS
+M="$W/mirror"; mkdir -p "$M/pkg" "$M/dep" "$W/mpk/opt/local/bin" "$W/mpk/opt/local/lib" "$W/mpd/opt/local/lib"
+printf 'dep-payload' > "$W/mpd/opt/local/lib/libdep.1.dylib"
+ln -sf libdep.1.dylib "$W/mpd/opt/local/lib/libdep.dylib"
+printf '@name dep-2.0_1\n@pkgdep none-0_0\n' > "$W/mpd/+CONTENTS"
+printf '@name pkg-1.0_0\n@pkgdep dep-2.0_1\n' > "$W/mpk/+CONTENTS"
+cp "$B/tests/hello.macho" "$W/mpk/opt/local/bin/hello"
+ln -sf hello "$W/mpk/opt/local/bin/hi"
+ln -sf /opt/local/lib/libdep.dylib "$W/mpk/opt/local/lib/libabs.dylib"
+(cd "$W/mpd" && tar -cjf "$M/dep/dep-2.0_1.darwin_25.x86_64.tbz2" ./+CONTENTS ./opt)
+(cd "$W/mpk" && tar -cjf "$M/pkg/pkg-1.0_0.darwin_25.x86_64.tbz2" ./+CONTENTS ./opt)
+(cd "$W/mpk" && tar -cjf "$M/pkg/pkg-0.9_0.darwin_25.x86_64.tbz2" ./+CONTENTS ./opt)
+(cd "$M" && for d in pkg dep; do (cd $d; { echo '<html><body>'; for f in *.tbz2; do echo "<a href=\"${f//+/%2B}\">$f</a>"; done; echo '</body></html>'; } > index.html); done)
+PORT=$((20000 + RANDOM % 20000))
+(cd "$M" && exec python3 -m http.server $PORT --bind 127.0.0.1 >/dev/null 2>&1) & SRV=$!
+for i in 1 2 3 4 5 6 7 8 9 10; do curl -s -o /dev/null "http://127.0.0.1:$PORT/pkg/" && break; sleep 0.3; done
+out=$(cd "$W" && MACLOAD_MACPORTS_MIRROR="http://127.0.0.1:$PORT" wine "$OLDPWD/$B/vdk.exe" install pkg 2>&1 | tr -d '\r'); c=$?
+R="$W/root/opt/local"
+[ -f "$R/bin/hello" ] && [ -f "$R/bin/hi" ] && [ -f "$R/lib/libdep.1.dylib" ] && [ -f "$R/lib/libdep.dylib" ] && [ -f "$R/lib/libabs.dylib" ] \
+    && [ ! -e "$R/+CONTENTS" ] && [ -f "$R/var/vdk/pkg.contents" ] && [ -f "$R/var/vdk/dep.contents" ] \
+    && echo "$out" | grep -q "версия 1.0_0" && ok "MacPorts: пакет, зависимость, ссылки-копии, самая новая версия" \
+    || { bad "MacPorts install: код $c"; echo "$out"; ls -R "$R" 2>&1 | head -20; }
+out=$(cd "$W" && MACLOAD_BREW_REGISTRY="http://127.0.0.1:$PORT" MACLOAD_MACPORTS_MIRROR="http://127.0.0.1:$PORT" wine "$OLDPWD/$B/vdk.exe" install nosuch 2>&1 | tr -d '\r')
+echo "$out" | grep -q "нет в MacPorts" && ok "MacPorts: несуществующий порт определяется" || bad "MacPorts nosuch: '$out'"
+kill $SRV 2>/dev/null; wait $SRV 2>/dev/null
+
 # ___chkstk_darwin: регистры сохранены, 256 КБ стека прощупаны без падения
 for v in chkstk.macho chkstk.chained.macho; do
     out=$(run_mac "$B/tests/$v"); c=$?
