@@ -284,8 +284,8 @@ SYSV static int m_uname(mac_utsname *u)
     memset(u, 0, sizeof *u);
     strcpy(u->sysname, "Darwin");
     m_gethostname(u->nodename, sizeof u->nodename);
-    strcpy(u->release, "23.0.0");
-    strcpy(u->version, "Darwin Kernel Version 23.0.0 (macload)");
+    strcpy(u->release, "25.0.0");
+    strcpy(u->version, "Darwin Kernel Version 25.0.0 (vdk)");
     strcpy(u->machine, "x86_64");
     return 0;
 }
@@ -697,14 +697,14 @@ static int sysctl_query(const char *name, void *old, size_t *oldlen)
     }
     if (!strcmp(name, "hw.pagesize")) { i32 = 4096; return sysctl_out(old, oldlen, &i32, 4); }
     if (!strcmp(name, "kern.argmax")) { i32 = 1 << 20; return sysctl_out(old, oldlen, &i32, 4); }
-    if (!strcmp(name, "kern.osrelease")) return sysctl_out(old, oldlen, "23.0.0", 7);
+    if (!strcmp(name, "kern.osrelease")) return sysctl_out(old, oldlen, "25.0.0", 7);
     if (!strcmp(name, "kern.ostype")) return sysctl_out(old, oldlen, "Darwin", 7);
-    if (!strcmp(name, "kern.osproductversion")) return sysctl_out(old, oldlen, "14.0", 5);
+    if (!strcmp(name, "kern.osproductversion")) return sysctl_out(old, oldlen, "26.0", 5);
     if (!strcmp(name, "hw.machine")) return sysctl_out(old, oldlen, "x86_64", 7);
     if (!strcmp(name, "hw.model")) return sysctl_out(old, oldlen, "Macmini8,1", 11);
-    if (!strcmp(name, "kern.osversion")) return sysctl_out(old, oldlen, "23A344", 7);
+    if (!strcmp(name, "kern.osversion")) return sysctl_out(old, oldlen, "25A354", 7);
     if (!strcmp(name, "kern.version")) {
-        static const char v[] = "Darwin Kernel Version 23.0.0 (vdk): x86_64";
+        static const char v[] = "Darwin Kernel Version 25.0.0 (vdk): x86_64";
         return sysctl_out(old, oldlen, v, sizeof v);
     }
     if (!strcmp(name, "hw.cputype")) { i32 = 7; return sysctl_out(old, oldlen, &i32, 4); }

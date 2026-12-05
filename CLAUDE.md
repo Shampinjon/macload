@@ -62,7 +62,9 @@ Homebrew — временный источник программ; владел�
   macOS их нет: это причина перехода. Зеркало `https://mirror.fcix.net/macports/packages/<порт>/`
   из облака открывается (200; packages.macports.org — 501); файлы вида
   `python312-3.12.16_0+lto+optimizations.darwin_23.x86_64.tbz2` (+ .rmd160, .sig), есть darwin_14..23
-  x86_64 (наш kern.osrelease = 23.0.0, значит brать darwin_23);
+  x86_64 (+ darwin_24/25 x86_64 для bash, coreutils, curl, python312; darwin_26 для Intel нет, darwin_27 — только arm64);
+  РЕШЕНИЕ ВЛАДЕЛЬЦА: база — macOS Tahoe 26, ядро Darwin 25 (брать darwin_25.x86_64); загрузчик
+  представляется как Darwin 25.0.0 / macOS 26.0 (uname, sysctl kern.osrelease/osproductversion);
 - команда останется `vdk install <пакет>`; Homebrew-режим не удалять, пока MacPorts не заработает.
 
 ## Ветки и сборки для разработки
