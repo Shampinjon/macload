@@ -25,6 +25,7 @@ int CCKeyDerivationPBKDF(unsigned, const char *, unsigned long, const unsigned c
 void warnx(const char *, ...);
 #endif
 
+extern char **environ;
 int main(void)
 {
     printf("%.4f %.4f %.4f %.4f %.4f\n", powf(2.0f, 0.5f), expf(1.0f), logf(10.0f), atan2f(1.0f, 2.0f), cbrtf(27.0f));
@@ -78,5 +79,12 @@ int main(void)
     puts("");
     for (int i = 0; i < 20; i++) printf("%02x", pk[i]);
     printf("\nmono=%d\n", mono);
+    {   /* программа (bash) подменяет environ своим массивом */
+        static char *myenv[] = { "A1=x", "LC_TEST=y", NULL };
+        environ = myenv;
+        const char *v = getenv("LC_ALL"), *w = getenv("LC_TEST");
+        setenv("B2", "z", 1);
+        printf("env %s %s %s\n", v ? v : "-", w ? w : "-", getenv("B2"));
+    }
     return 0;
 }

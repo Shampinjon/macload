@@ -157,7 +157,7 @@ char *w_to_u8(const wchar_t *w)
 }
 
 /* Окружение храним сами, в UTF-8: это и есть environ macOS-программы */
-static char **mac_environ;
+static char **mac_environ, **own_env;
 static int n_env, cap_env;
 
 char **libsys_environ(void) { return mac_environ; }
@@ -173,6 +173,7 @@ static void env_init(void)
         mac_environ[n_env++] = w_to_u8(p);
     }
     mac_environ[n_env] = NULL;
+    own_env = mac_environ;
     FreeEnvironmentStringsW(block);
     /* Без PATH (например, bash его не экспортировал) программы не найдут ни одной команды */
     int pi_ = -1;
@@ -184,8 +185,17 @@ static void env_init(void)
     }
 }
 
+static void env_sync(void)
+{
+    /* программа может сама подменить environ (bash так делает): считаем по NULL */
+    int n = 0;
+    if (mac_environ) while (mac_environ[n]) n++;
+    n_env = n;
+}
+
 static int env_find(const char *n, size_t nl)
 {
+    env_sync();
     for (int i = 0; i < n_env; i++)
         if (!strncmp(mac_environ[i], n, nl) && mac_environ[i][nl] == '=') return i;
     return -1;
@@ -207,7 +217,13 @@ SYSV static int m_setenv(const char *n, const char *v, int overwrite)
     sprintf(s, "%s=%s", n, v);
     if (i >= 0) mac_environ[i] = s;   /* старую строку не освобождаем: на неё могли сохранить указатель */
     else {
-        if (n_env + 1 >= cap_env) mac_environ = realloc(mac_environ, (cap_env *= 2) * sizeof(char *));
+        if (n_env + 1 >= cap_env || !own_env || mac_environ != own_env) {
+            /* массив мог прийти от программы: не realloc, а своя копия */
+            cap_env = (n_env + 1) * 2 + 8;
+            char **ne = malloc(cap_env * sizeof(char *));
+            memcpy(ne, mac_environ, (size_t)n_env * sizeof(char *));
+            mac_environ = own_env = ne;
+        }
         mac_environ[n_env++] = s;
         mac_environ[n_env] = NULL;
     }
