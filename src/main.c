@@ -157,11 +157,25 @@ static DWORD WINAPI mem_watchdog(LPVOID arg)
                 if (!_wcsicmp(pe.szExeFile, L"vdk.exe") || !_wcsicmp(pe.szExeFile, L"macload.exe")) nproc++;
             CloseHandle(snap);
         }
-        fprintf(stderr, "\nvdk: свободной памяти системы осталось %llu МБ (порог %llu МБ) — останавливаю процесс, чтобы не повесить компьютер.\n"
-                        "     В этом процессе занято %llu МБ, процессов vdk сейчас: %d. Порог: MACLOAD_MIN_FREE_MB.\n",
+        char msg[512];
+        int ml = snprintf(msg, sizeof msg,
+                "\r\nvdk: свободной памяти системы осталось %llu МБ (порог %llu МБ) — останавливаю процесс, чтобы не повесить компьютер.\r\n"
+                "     В этом процессе занято %llu МБ, процессов vdk сейчас: %d. Порог: MACLOAD_MIN_FREE_MB.\r\n",
                 (unsigned long long)(ms.ullAvailPageFile >> 20), (unsigned long long)(min_free >> 20),
                 (unsigned long long)(pc.PrivateUsage >> 20), nproc);
+        DWORD wn;
+        fputs(msg, stderr);
         fflush(stderr);
+        /* stderr процесса мог быть перенаправлен (компоновщик под clang): пишем ещё прямо в консоль и в файл */
+        HANDLE con = CreateFileW(L"CONOUT$", GENERIC_WRITE, FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+        if (con != INVALID_HANDLE_VALUE) { WriteFile(con, msg, (DWORD)ml, &wn, NULL); CloseHandle(con); }
+        const wchar_t *root = posixfs_root();
+        if (root) {
+            wchar_t lp[MAX_PATH * 2];
+            _snwprintf(lp, MAX_PATH * 2, L"%ls\\tmp\\vdk-memstop.log", root);
+            HANDLE lf = CreateFileW(lp, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_ALWAYS, 0, NULL);
+            if (lf != INVALID_HANDLE_VALUE) { WriteFile(lf, msg, (DWORD)ml, &wn, NULL); CloseHandle(lf); }
+        }
         ExitProcess(137);
     }
 }
