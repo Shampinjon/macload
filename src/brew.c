@@ -906,6 +906,7 @@ int brew_setup(void)
     /* sed, grep, find, diff: на Mac они в системе, скриптам нужны под обычными именами */
     static const char *const extra[] = { "gnu-sed", "grep", "findutils", "diffutils" };
     for (int i = 0; i < 4; i++) install_one(extra[i], NULL, 1);
+    macports_install("gawk");      /* awk (в Homebrew-сборках под Intel его нет) */
     const wchar_t *root = posixfs_root();
     wchar_t src[MAX_PATH * 2], dst[MAX_PATH * 2];
     swprintf(src, MAX_PATH * 2, L"%ls\\usr\\local\\opt\\bash\\bin\\bash", root);
@@ -1159,6 +1160,13 @@ static int mp_install_one(const char *port, int top)
     if (nbad) printf(" (ссылок ждут файлов из других пакетов: %d)", nbad);
     printf("\n");
     fflush(stdout);
+    /* на Mac awk есть в системе; у MacPorts он зовётся gawk — скриптам нужно имя awk */
+    if (!strcmp(port, "gawk")) {
+        wchar_t a[MAX_PATH * 2], b[MAX_PATH * 2];
+        swprintf(a, MAX_PATH * 2, L"%ls\\opt\\local\\bin\\gawk", root);
+        swprintf(b, MAX_PATH * 2, L"%ls\\opt\\local\\bin\\awk", root);
+        copy_tree(a, b);
+    }
     /* сертификаты openssl — ссылка на curl-ca-bundle, которого нет среди @pkgdep */
     if (!strncmp(port, "openssl", 7)) { mp_install_one("curl-ca-bundle", 0); pending_retry(root); }
     return 0;
