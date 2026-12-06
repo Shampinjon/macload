@@ -462,8 +462,194 @@ SYSV static int m__Unwind_RaiseException(void *ex) { return 5; }     /* _URC_END
 static unsigned long long g_vm_page_size = 4096;
 static unsigned g_bootstrap_port;
 
+
+/* ---------- для libc++ / libc++abi / libunwind из LLVM ---------- */
+SYSV static int m_catclose(void *c) { (void)c; return 0; }
+SYSV static void *m_copyfile_state_alloc(void) { return calloc(1, 64); }
+SYSV static int m_copyfile_state_free(void *s) { free(s); return 0; }
+
+/* fputwc/getwc/ungetwc: поток байтовый, символы — UTF-8 */
+SYSV static unsigned m_fputwc(unsigned wc, void *f)
+{
+    void *putc_ = shim_lookup("_fputc");
+    unsigned char b[4];
+    int n;
+    if (wc < 0x80) { b[0] = (unsigned char)wc; n = 1; }
+    else if (wc < 0x800) { b[0] = (unsigned char)(0xc0 | wc >> 6); b[1] = (unsigned char)(0x80 | (wc & 0x3f)); n = 2; }
+    else if (wc < 0x10000) { b[0] = (unsigned char)(0xe0 | wc >> 12); b[1] = (unsigned char)(0x80 | ((wc >> 6) & 0x3f)); b[2] = (unsigned char)(0x80 | (wc & 0x3f)); n = 3; }
+    else { b[0] = (unsigned char)(0xf0 | wc >> 18); b[1] = (unsigned char)(0x80 | ((wc >> 12) & 0x3f)); b[2] = (unsigned char)(0x80 | ((wc >> 6) & 0x3f)); b[3] = (unsigned char)(0x80 | (wc & 0x3f)); n = 4; }
+    for (int i = 0; i < n; i++) if (sysv_call2(putc_, (const void *)(uintptr_t)b[i], f) < 0) return 0xffffffffu;
+    return wc;
+}
+SYSV static unsigned m_getwc(void *f)
+{
+    void *getc_ = shim_lookup("_fgetc");
+    int c = (int)sysv_call2(getc_, f, NULL);
+    if (c < 0) return 0xffffffffu;
+    if (c < 0x80) return (unsigned)c;
+    int extra = (c >> 5) == 6 ? 1 : (c >> 4) == 14 ? 2 : 3;
+    unsigned wc = (unsigned)c & (extra == 1 ? 0x1f : extra == 2 ? 0x0f : 0x07);
+    for (int i = 0; i < extra; i++) {
+        int d = (int)sysv_call2(getc_, f, NULL);
+        if (d < 0) return 0xffffffffu;
+        wc = wc << 6 | ((unsigned)d & 0x3f);
+    }
+    return wc;
+}
+SYSV static unsigned m_ungetwc(unsigned wc, void *f)
+{
+    if (wc >= 0x80) return 0xffffffffu;     /* многобайтовый возврат не поддержан */
+    return sysv_call2(shim_lookup("_ungetc"), (const void *)(uintptr_t)wc, f) < 0 ? 0xffffffffu : wc;
+}
+
+/* wcstod и родня: широкую строку (32 бита) переводим в узкую и зовём обычную версию */
+static size_t narrow_num(const unsigned *s, char *buf, size_t cap)
+{
+    size_t i = 0;
+    for (; s[i] && s[i] < 0x80 && i < cap - 1; i++) buf[i] = (char)s[i];
+    buf[i] = 0;
+    return i;
+}
+SYSV static double m_wcstod(const unsigned *s, unsigned **end)
+{ char b[512], *e; narrow_num(s, b, sizeof b); double r = strtod(b, &e); if (end) *end = (unsigned *)(s + (e - b)); return r; }
+SYSV static float m_wcstof(const unsigned *s, unsigned **end)
+{ char b[512], *e; narrow_num(s, b, sizeof b); float r = strtof(b, &e); if (end) *end = (unsigned *)(s + (e - b)); return r; }
+SYSV static long long m_wcstoll(const unsigned *s, unsigned **end, int base)
+{ char b[512], *e; narrow_num(s, b, sizeof b); long long r = strtoll(b, &e, base); if (end) *end = (unsigned *)(s + (e - b)); return r; }
+SYSV static unsigned long long m_wcstoull(const unsigned *s, unsigned **end, int base)
+{ char b[512], *e; narrow_num(s, b, sizeof b); unsigned long long r = strtoull(b, &e, base); if (end) *end = (unsigned *)(s + (e - b)); return r; }
+/* long double на macOS — 80 бит; sysv-функция, возвращающая его, у нас есть как strtold: сводим к double в x87 */
+SYSV static long double m_wcstold(const unsigned *s, unsigned **end)
+{ char b[512], *e; narrow_num(s, b, sizeof b); long double r = strtold(b, &e); if (end) *end = (unsigned *)(s + (e - b)); return r; }
+
+/* futex-подобные __ulock_wait/__ulock_wake (std::atomic::wait в libc++) */
+typedef BOOL (WINAPI *wait_on_addr_t)(volatile VOID *, PVOID, SIZE_T, DWORD);
+typedef VOID (WINAPI *wake_addr_t)(PVOID);
+SYSV static int m___ulock_wait(uint32_t op, void *addr, uint64_t value, uint32_t timeout_us)
+{
+    static wait_on_addr_t w;
+    if (!w) w = (wait_on_addr_t)(void *)GetProcAddress(GetModuleHandleA("kernelbase.dll"), "WaitOnAddress");
+    uint32_t cmp = (uint32_t)value;
+    if (!w) { Sleep(1); return 0; }
+    if (*(volatile uint32_t *)addr != cmp) return 0;
+    w((volatile VOID *)addr, &cmp, 4, timeout_us ? (DWORD)((timeout_us + 999) / 1000) : INFINITE);
+    return 0;
+}
+SYSV static int m___ulock_wake(uint32_t op, void *addr, uint64_t wake_value)
+{
+    static wake_addr_t one, all;
+    if (!one) {
+        HMODULE k = GetModuleHandleA("kernelbase.dll");
+        one = (wake_addr_t)(void *)GetProcAddress(k, "WakeByAddressSingle");
+        all = (wake_addr_t)(void *)GetProcAddress(k, "WakeByAddressAll");
+    }
+    if (op & 0x100) { if (all) all(addr); } else if (one) one(addr);   /* ULF_WAKE_ALL */
+    return 0;
+}
+
+/* Mach и прочее, что LLVM трогает «на всякий случай» */
+SYSV static int m_malloc_zone_statistics(void *z, void *stats) { (void)z; if (stats) memset(stats, 0, 32); return 0; }
+SYSV static int m_proc_pid_rusage(int pid, int flavor, void *buf) { (void)pid; (void)flavor; (void)buf; SET_ERRNO(E_NOSYS); return -1; }
+SYSV static int m_task_set_exception_ports(unsigned t, unsigned mask, unsigned port, int b, int f) { (void)t; (void)mask; (void)port; (void)b; (void)f; return 0; }
+SYSV static unsigned m_pthread_mach_thread_np(void *th) { return (unsigned)(uintptr_t)th & 0xffff | 0x1000; }
+SYSV static unsigned m_mach_thread_self(void) { return GetCurrentThreadId() & 0xffff | 0x1000; }
+SYSV static int m_vm_read_overwrite(unsigned t, uint64_t a, uint64_t s, uint64_t d, uint64_t *out) { (void)t; (void)a; (void)s; (void)d; (void)out; return KERN_FAILURE; }
+SYSV static void m___register_frame(void *p) { (void)p; }
+SYSV static void m___deregister_frame(void *p) { (void)p; }
+SYSV static void m__dyld_register_func_for_remove_image(void *fn) { (void)fn; }
+
+
+/* ---------- LLVM / libedit: редкие вызовы ---------- */
+SYSV static int m_pthread_set_qos_class_self_np(int q, int p) { (void)q; (void)p; return 0; }
+SYSV static int m_task_get_exception_ports(unsigned t, unsigned mask, void *m1, void *h, void *b, void *f, void *cnt)
+{ (void)t; (void)mask; (void)m1; (void)h; (void)b; (void)f; if (cnt) *(unsigned *)cnt = 0; return 0; }
+SYSV static int m_scanf_stub(const char *fmt) { (void)fmt; return -1; }     /* scanf с терминала в таких программах не зовут */
+static void uuid_fmt(const unsigned char *u, char *out, int upper)
+{
+    static const char *dl = "0123456789abcdef", *du = "0123456789ABCDEF";
+    const char *d = upper ? du : dl;
+    int k = 0;
+    for (int i = 0; i < 16; i++) {
+        if (i == 4 || i == 6 || i == 8 || i == 10) out[k++] = '-';
+        out[k++] = d[u[i] >> 4];
+        out[k++] = d[u[i] & 15];
+    }
+    out[k] = 0;
+}
+SYSV static void m_uuid_unparse(const unsigned char *u, char *out) { uuid_fmt(u, out, 1); }
+SYSV static void m_uuid_unparse_upper(const unsigned char *u, char *out) { uuid_fmt(u, out, 1); }
+SYSV static void m_uuid_unparse_lower(const unsigned char *u, char *out) { uuid_fmt(u, out, 0); }
+SYSV static char *m_asctime(const void *tm) { return asctime((const struct tm *)tm); }
+SYSV static void *m_fsevents_null(void) { return NULL; }
+SYSV static void m_fsevents_void(void *s) { (void)s; }
+SYSV static int m_fsevents_start(void *s) { (void)s; return 0; }
+
+/* vis/strvis/strunvis: минимальная версия — печатные байты как есть, остальные \ооо */
+SYSV static char *m_vis(char *dst, int c, int flag, int nextc)
+{
+    (void)flag; (void)nextc;
+    unsigned char ch = (unsigned char)c;
+    if (ch >= 0x20 && ch < 0x7f && ch != '\\') *dst++ = (char)ch;
+    else { *dst++ = '\\'; *dst++ = (char)('0' + (ch >> 6)); *dst++ = (char)('0' + ((ch >> 3) & 7)); *dst++ = (char)('0' + (ch & 7)); }
+    *dst = 0;
+    return dst;
+}
+SYSV static int m_strvis(char *dst, const char *src, int flag)
+{
+    char *o = dst;
+    for (; *src; src++) o = m_vis(o, *src, flag, src[1]);
+    *o = 0;
+    return (int)(o - dst);
+}
+SYSV static int m_strunvis(char *dst, const char *src)
+{
+    char *o = dst;
+    while (*src) {
+        if (src[0] == '\\' && src[1] >= '0' && src[1] <= '3' && src[2] >= '0' && src[2] <= '7' && src[3] >= '0' && src[3] <= '7') {
+            *o++ = (char)(((src[1] - '0') << 6) | ((src[2] - '0') << 3) | (src[3] - '0'));
+            src += 4;
+        } else *o++ = *src++;
+    }
+    *o = 0;
+    return (int)(o - dst);
+}
+
+SYSV static int m____tolower_l(int c, void *l) { (void)l; return (int)sysv_call2(shim_lookup("___tolower"), (const void *)(intptr_t)c, NULL); }
+SYSV static int m____toupper_l(int c, void *l) { (void)l; return (int)sysv_call2(shim_lookup("___toupper"), (const void *)(intptr_t)c, NULL); }
+SYSV static size_t m_wcsxfrm(unsigned *d, const unsigned *s, size_t n)
+{
+    size_t l = 0;
+    while (s[l]) l++;
+    if (d && n) { size_t c = l < n - 1 ? l : n - 1; memcpy(d, s, c * 4); d[c] = 0; }
+    return l;
+}
+/* CoreFoundation-заглушки, на которые натыкается libclang-cpp (слежение за файлами) */
+static unsigned char cf_array_callbacks[64];
+SYSV static void *m_CFArrayCreateMutable(void *a, long cap, const void *cb) { (void)a; (void)cap; (void)cb; return NULL; }
+SYSV static void m_CFArrayAppendValue(void *arr, const void *v) { (void)arr; (void)v; }
+SYSV static void *m_CFStringCreateWithBytes(void *a, const void *b, long n, unsigned enc, int isext) { (void)a; (void)b; (void)n; (void)enc; (void)isext; return NULL; }
+
 #define F(sym, fn) { #sym, (void *)(fn) }
 const struct shim_entry more_shims[] = {
+    F(____tolower_l, m____tolower_l), F(____toupper_l, m____toupper_l), F(_wcsxfrm, m_wcsxfrm),
+    F(_CFArrayCreateMutable, m_CFArrayCreateMutable), F(_CFArrayAppendValue, m_CFArrayAppendValue),
+    F(_CFStringCreateWithBytes, m_CFStringCreateWithBytes), F(_kCFTypeArrayCallBacks, cf_array_callbacks),
+    F(_pthread_set_qos_class_self_np, m_pthread_set_qos_class_self_np), F(_task_get_exception_ports, m_task_get_exception_ports),
+    F(_scanf, m_scanf_stub), F(_uuid_unparse, m_uuid_unparse), F(_uuid_unparse_upper, m_uuid_unparse_upper),
+    F(_uuid_unparse_lower, m_uuid_unparse_lower), F(_asctime, m_asctime),
+    F(_FSEventStreamCreate, m_fsevents_null), F(_FSEventStreamInvalidate, m_fsevents_void), F(_FSEventStreamRelease, m_fsevents_void),
+    F(_FSEventStreamSetDispatchQueue, m_fsevents_void), F(_FSEventStreamStart, m_fsevents_start), F(_FSEventStreamStop, m_fsevents_void),
+    F(_vis, m_vis), F(_strvis, m_strvis), F(_strunvis, m_strunvis),
+    F(_catclose, m_catclose),
+    F(_copyfile_state_alloc, m_copyfile_state_alloc), F(_copyfile_state_free, m_copyfile_state_free),
+    F(_fputwc, m_fputwc), F(_getwc, m_getwc), F(_ungetwc, m_ungetwc),
+    F(_wcstod, m_wcstod), F(_wcstof, m_wcstof), F(_wcstoll, m_wcstoll), F(_wcstoull, m_wcstoull), F(_wcstoul, m_wcstoull), F(_wcstold, m_wcstold),
+    F(___ulock_wait, m___ulock_wait), F(___ulock_wake, m___ulock_wake),
+    F(_malloc_zone_statistics, m_malloc_zone_statistics), F(_proc_pid_rusage, m_proc_pid_rusage),
+    F(_task_set_exception_ports, m_task_set_exception_ports), F(_pthread_mach_thread_np, m_pthread_mach_thread_np),
+    F(_mach_thread_self, m_mach_thread_self), F(_vm_read_overwrite, m_vm_read_overwrite),
+    F(___register_frame, m___register_frame), F(___deregister_frame, m___deregister_frame),
+    F(__dyld_register_func_for_remove_image, m__dyld_register_func_for_remove_image),
     /* float */
     F(_sinf, m_sinf), F(_cosf, m_cosf), F(_tanf, m_tanf), F(_atanf, m_atanf), F(_asinf, m_asinf), F(_acosf, m_acosf),
     F(_expf, m_expf), F(_logf, m_logf), F(_exp2f, m_exp2f), F(_log2f, m_log2f), F(_log10f, m_log10f),

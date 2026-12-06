@@ -658,9 +658,28 @@ int impl_sscanf(uint64_t *regs, uint8_t *ovf)
     return mac_vsscanf((const char *)regs[0], (const char *)regs[1], &va);
 }
 
+/* Варианты с локалью (libc++): локаль пропускаем */
+int impl_asprintf_l(uint64_t *regs, uint8_t *ovf)
+{
+    VA_AT(3); size_t n;
+    *(char **)regs[0] = mac_vformat((const char *)regs[2], &va, &n);
+    return (int)n;
+}
+int impl_snprintf_l(uint64_t *regs, uint8_t *ovf)
+{
+    VA_AT(4); size_t n;
+    char *s = mac_vformat((const char *)regs[3], &va, &n);
+    return out_buf((char *)regs[0], (size_t)regs[1], s, n);
+}
+int impl_sscanf_l(uint64_t *regs, uint8_t *ovf)
+{
+    VA_AT(3);
+    return mac_vsscanf((const char *)regs[0], (const char *)regs[2], &va);
+}
+
 /* Точки входа из ассемблера (thunks.S) */
 int thunk_printf(void), thunk_fprintf(void), thunk_sprintf(void), thunk_snprintf(void),
-    thunk_dprintf(void), thunk_sscanf(void), thunk_asprintf(void),
+    thunk_dprintf(void), thunk_sscanf(void), thunk_asprintf(void), thunk_asprintf_l(void), thunk_snprintf_l(void), thunk_sscanf_l(void),
     thunk_warn(void), thunk_warnx(void), thunk_err(void), thunk_errx(void), thunk_swprintf(void), thunk_sprintf_chk(void), thunk_snprintf_chk(void);
 void m_chkstk_darwin(void);
 
@@ -986,6 +1005,7 @@ static const struct { const char *name; void *addr; } shims[] = {
     F(_snprintf, thunk_snprintf),
     F(_dprintf, thunk_dprintf),
     F(_sscanf, thunk_sscanf), F(_asprintf, thunk_asprintf),
+    F(_asprintf_l, thunk_asprintf_l), F(_snprintf_l, thunk_snprintf_l), F(_sscanf_l, thunk_sscanf_l),
     F(_warn, thunk_warn), F(_warnx, thunk_warnx), F(_err, thunk_err), F(_errx, thunk_errx), F(_swprintf, thunk_swprintf),
     F(_vwarn, m_vwarn), F(_vwarnx, m_vwarnx), F(_verr, m_verr), F(_verrx, m_verrx),
     F(___sprintf_chk, thunk_sprintf_chk),
@@ -1057,6 +1077,15 @@ void *shim_lookup(const char *name)
 {
     void *a = shim_lookup_exact(name);
     if (a) return a;
+    /* xxx_l(..., locale): локаль идёт последним аргументом, лишний аргумент SysV-функции не мешает —
+     * берём xxx. printf/scanf-семейство (локаль в середине) сюда не относится: у них свои входы. */
+    size_t nl_ = strlen(name);
+    if (nl_ > 3 && nl_ < 120 && !strcmp(name + nl_ - 2, "_l") && !strstr(name, "printf") && !strstr(name, "scanf")) {
+        char base[128];
+        memcpy(base, name, nl_ - 2);
+        base[nl_ - 2] = 0;
+        if ((a = shim_lookup_exact(base))) return a;
+    }
     const char *dollar = strchr(name, '$');
     if (!dollar || strstr(dollar, "INODE64")) return NULL;
     char base[128];

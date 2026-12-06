@@ -303,6 +303,15 @@ typedef struct { char *path, *target; int hard; } link_t;
 /* Режим пути в архиве: 0 — Homebrew («имя/версия/остаток»), 1 — MacPorts (путь от корня, «./opt/local/...») */
 static int g_tar_mode;
 
+/* Выборочная распаковка: только перечисленные файлы (по концу пути) в заданные места песочницы */
+typedef struct { const char *suffix, *dst1, *dst2; } extract_t;
+static const extract_t *g_extract;
+static int ends_with(const char *s, const char *suf)
+{
+    size_t a = strlen(s), b = strlen(suf);
+    return a >= b && !strcmp(s + a - b, suf);
+}
+
 static uint64_t tar_num(const uint8_t *p, int n)
 {
     if (p[0] & 0x80) {                       /* base-256 (GNU) */
@@ -475,6 +484,17 @@ static int untar(const uint8_t *t, size_t n, const wchar_t *dest, int *nfiles, i
         const char *target = pax_link ? pax_link : gnu_link ? gnu_link : lname;
 
         const char *rel = strip_any(path);
+        if (rel && g_extract) {
+            if (type == '0' || type == '\0' || type == '7')
+                for (const extract_t *e = g_extract; e->suffix; e++)
+                    if (ends_with(rel, e->suffix)) {
+                        wchar_t *w = wjoin(dest, e->dst1);
+                        if (write_file(w, data, (size_t)size) == 0) (*nfiles)++;
+                        free(w);
+                        if (e->dst2) { w = wjoin(dest, e->dst2); write_file(w, data, (size_t)size); free(w); }
+                    }
+            rel = NULL;
+        }
         if (rel) {
             if (type == '0' || type == '\0' || type == '7') {
                 wchar_t *w = wjoin(dest, rel);
@@ -1090,11 +1110,52 @@ static char *mp_dep_port(char *dep)
 static char *g_mp_done[512];
 static int g_mp_ndone, g_mp_errors, g_mp_dep_errors;
 
+/* libc++: на macOS она в системе (/usr/lib/libc++.1.dylib), у нас — нет. Берём сборку LLVM 18
+ * (libc++, libc++abi, libunwind) из архива clang-18 MacPorts: нужны только три файла. */
+static int libcxx_provide(const wchar_t *root)
+{
+    wchar_t chk[MAX_PATH * 2];
+    swprintf(chk, MAX_PATH * 2, L"%ls\\usr\\lib\\libc++.1.dylib", root);
+    if (GetFileAttributesW(chk) != INVALID_FILE_ATTRIBUTES) return 0;
+    printf("== libcxx: системная libc++ нужна, беру libc++/libc++abi/libunwind из clang-18...\n");
+    fflush(stdout);
+    mp_pick_t pick;
+    if (mp_find("clang-18", &pick) < 0) { fprintf(stderr, "   clang-18 не найден на зеркале\n"); return -1; }
+    char url[700], eurl[800], *body = NULL;
+    size_t len = 0, k = 0;
+    snprintf(url, sizeof url, "%s/clang-18/%s", mp_mirror(), pick.file);
+    for (const char *q = url; *q && k < sizeof eurl - 4; q++) {
+        if (*q == '+') { memcpy(eurl + k, "%2B", 3); k += 3; } else eurl[k++] = *q;
+    }
+    eurl[k] = 0;
+    long st = get_u8(eurl, NULL, NULL, 1, &body, &len, NULL, 0);
+    if (st != 200 || !body) { fprintf(stderr, "   clang-18: не удалось скачать (HTTP %ld)\n", st); free(body); return -1; }
+    size_t tlen = 0;
+    uint8_t *tar = bunzip2((const uint8_t *)body, len, &tlen);
+    free(body);
+    if (!tar) { fprintf(stderr, "   clang-18: архив повреждён\n"); return -1; }
+    static const extract_t files[] = {
+        { "libexec/llvm-18/lib/libc++/libc++.1.0.dylib", "usr/lib/libc++.1.dylib", "usr/lib/libc++.dylib" },
+        { "libexec/llvm-18/lib/libc++/libc++abi.1.0.dylib", "usr/lib/libc++abi.1.dylib", "usr/lib/libc++abi.dylib" },
+        { "libexec/llvm-18/lib/libunwind/libunwind.1.0.dylib", "usr/lib/libunwind.1.dylib", "usr/lib/libunwind.dylib" },
+        { NULL, NULL, NULL }
+    };
+    int nf = 0, nb = 0;
+    g_tar_mode = 1; g_extract = files;
+    int r = untar(tar, tlen, root, &nf, &nb);
+    g_tar_mode = 0; g_extract = NULL;
+    free(tar);
+    if (r || nf < 3) { fprintf(stderr, "   libc++ в архиве clang-18 не найдена (файлов: %d)\n", nf); return -1; }
+    printf("   установлено: libc++, libc++abi, libunwind -> /usr/lib\n");
+    return 0;
+}
+
 /* 0 — готово, -1 — ошибка, -2 — такого порта нет в MacPorts */
 static int mp_install_one(const char *port, int top)
 {
     for (int i = 0; i < g_mp_ndone; i++) if (!strcmp(g_mp_done[i], port)) return 0;
-    if (!top && (!strcmp(port, "libcxx") || !strcmp(port, "libgcc"))) return 0;   /* есть в системе (libc++) */
+    if (!strcmp(port, "libcxx")) return libcxx_provide(posixfs_root());
+    if (!top && !strcmp(port, "libgcc")) return 0;   /* есть в системе (libgcc_s) */
     const wchar_t *root = posixfs_root();
     if (!top && mp_installed(root, port)) return 0;
     if (g_mp_ndone < 512) g_mp_done[g_mp_ndone++] = strdup(port);

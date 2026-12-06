@@ -284,8 +284,10 @@ static macho_image *load_image(const wchar_t *wpath, macho_image *parent, int st
                      "Library not loaded: %s\n  Referenced from: %s\n"
                      "  Положите библиотеку рядом с программой или в песочницу macload по её пути\n"
                      "  (абсолютный путь /x/y.dylib -> папка root\\x\\y.dylib), либо укажите DYLD_LIBRARY_PATH.%s%s",
-                     name, who, dyld_alias_package(name) ? "\n  Замена есть в Homebrew: macload --brew " : "",
-                     dyld_alias_package(name) ? dyld_alias_package(name) : "");
+                     name, who,
+                     !strncmp(name, "/usr/lib/libc++", 15) ? "\n  Установите libc++: vdk install libcxx" :
+                     dyld_alias_package(name) ? "\n  Замена есть в Homebrew: macload --brew " : "",
+                     !strncmp(name, "/usr/lib/libc++", 15) ? "" : dyld_alias_package(name) ? dyld_alias_package(name) : "");
             free(who);
             if (strict) return NULL;
             continue;
@@ -317,7 +319,9 @@ macho_image *dyld_load_main(const char *path)
             fprintf(stderr, "vdk: Library not loaded: %s\n"
                             "  Положите библиотеку рядом с программой или в песочницу macload по её пути\n"
                             "  (абсолютный путь /x/y.dylib -> папка root\\x\\y.dylib), либо укажите DYLD_LIBRARY_PATH.\n", name);
-            if (dyld_alias_package(name))
+            if (!strncmp(name, "/usr/lib/libc++", 15))
+                fprintf(stderr, "  Установите libc++: vdk install libcxx\n");
+            else if (dyld_alias_package(name))
                 fprintf(stderr, "  Замена есть в Homebrew: macload --brew %s\n", dyld_alias_package(name));
             return NULL;
         }
@@ -666,8 +670,47 @@ static char **g_ns_argv;
 SYSV static int *m__NSGetArgc(void) { g_ns_argc = g_argc; return &g_ns_argc; }
 SYSV static char ***m__NSGetArgv(void) { g_ns_argv = g_argv; return &g_ns_argv; }
 
+
+/* _dyld_find_unwind_sections: libunwind из LLVM ищет по адресу кода таблицы раскрутки образа
+ * (__eh_frame и __unwind_info): без неё исключения C++ не работают */
+struct dyld_unwind_sections {
+    const void *mh;
+    const void *dwarf_section;
+    uintptr_t dwarf_section_length;
+    const void *compact_unwind_section;
+    uintptr_t compact_unwind_section_length;
+};
+
+SYSV static int m__dyld_find_unwind_sections(void *addr, struct dyld_unwind_sections *info)
+{
+    macho_image *im = image_of((uint64_t)(uintptr_t)addr);
+    if (!im || !info) return 0;
+    memset(info, 0, sizeof *info);
+    info->mh = (const void *)(uintptr_t)(im->text_vmaddr + (uint64_t)im->slide);
+    const uint8_t *p = (const uint8_t *)im->hdr + sizeof(struct mach_header_64);
+    for (uint32_t c = 0; c < im->hdr->ncmds; c++) {
+        const struct load_command *lc = (const struct load_command *)p;
+        if (lc->cmd == LC_SEGMENT_64) {
+            const struct segment_command_64 *sg = (const struct segment_command_64 *)p;
+            const struct section_64 *sc = (const struct section_64 *)(sg + 1);
+            for (uint32_t k = 0; k < sg->nsects; k++) {
+                if (!strncmp(sc[k].segname, "__TEXT", 16) && !strncmp(sc[k].sectname, "__eh_frame", 16)) {
+                    info->dwarf_section = (const void *)(uintptr_t)(sc[k].addr + (uint64_t)im->slide);
+                    info->dwarf_section_length = (uintptr_t)sc[k].size;
+                } else if (!strncmp(sc[k].segname, "__TEXT", 16) && !strncmp(sc[k].sectname, "__unwind_info", 16)) {
+                    info->compact_unwind_section = (const void *)(uintptr_t)(sc[k].addr + (uint64_t)im->slide);
+                    info->compact_unwind_section_length = (uintptr_t)sc[k].size;
+                }
+            }
+        }
+        p += lc->cmdsize;
+    }
+    return info->dwarf_section || info->compact_unwind_section;
+}
+
 #define F(sym, fn) { #sym, (void *)(fn) }
 const struct shim_entry dyld_shims[] = {
+    F(__dyld_find_unwind_sections, m__dyld_find_unwind_sections),
     F(_dlopen, m_dlopen), F(_dlsym, m_dlsym), F(_dlclose, m_dlclose), F(_dlerror, m_dlerror), F(_dladdr, m_dladdr),
     F(__dyld_image_count, m__dyld_image_count), F(__dyld_get_image_header, m__dyld_get_image_header),
     F(__dyld_get_image_vmaddr_slide, m__dyld_get_image_vmaddr_slide), F(__dyld_get_image_name, m__dyld_get_image_name),
