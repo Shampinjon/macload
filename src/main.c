@@ -313,6 +313,7 @@ static void install_vdk_wrapper(void)
 {
     wchar_t exe[MAX_PATH], path[MAX_PATH + 32];
     GetModuleFileNameW(NULL, exe, MAX_PATH);
+    for (wchar_t *c = exe; *c; c++) if (*c == L'\\') *c = L'/';   /* с «/» bash запускает путь напрямую, а не ищет по PATH */
     SetEnvironmentVariableW(L"VDK_EXE", exe);
     const wchar_t *root = posixfs_root();
     if (!root) return;
