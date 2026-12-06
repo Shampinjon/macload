@@ -6,6 +6,7 @@
  */
 #include <windows.h>
 #include <psapi.h>
+#include <tlhelp32.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -131,6 +132,39 @@ static LONG WINAPI crash_handler(EXCEPTION_POINTERS *ep)
 }
 
 void call_on_stack(void (*fn)(void), void *top) __attribute__((noreturn));
+
+
+/* Аварийный тормоз: если свободная память системы (оперативная + файл подкачки) почти кончилась,
+ * останавливаем процесс сами, пока Windows не повесила весь компьютер. Работает в каждом процессе vdk;
+ * порог — MACLOAD_MIN_FREE_MB (по умолчанию 6 ГБ). */
+static DWORD WINAPI mem_watchdog(LPVOID arg)
+{
+    (void)arg;
+    const char *e = getenv("MACLOAD_MIN_FREE_MB");
+    unsigned long long min_free = (e && *e ? (unsigned long long)atoll(e) : 6144ull) << 20;
+    if (!min_free) return 0;
+    for (;;) {
+        Sleep(300);
+        MEMORYSTATUSEX ms = { sizeof ms };
+        if (!GlobalMemoryStatusEx(&ms) || ms.ullAvailPageFile >= min_free) continue;
+        PROCESS_MEMORY_COUNTERS_EX pc = { sizeof pc };
+        GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS *)&pc, sizeof pc);
+        int nproc = 0;
+        HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if (snap != INVALID_HANDLE_VALUE) {
+            PROCESSENTRY32W pe = { sizeof pe };
+            for (BOOL ok = Process32FirstW(snap, &pe); ok; ok = Process32NextW(snap, &pe))
+                if (!_wcsicmp(pe.szExeFile, L"vdk.exe") || !_wcsicmp(pe.szExeFile, L"macload.exe")) nproc++;
+            CloseHandle(snap);
+        }
+        fprintf(stderr, "\nvdk: свободной памяти системы осталось %llu МБ (порог %llu МБ) — останавливаю процесс, чтобы не повесить компьютер.\n"
+                        "     В этом процессе занято %llu МБ, процессов vdk сейчас: %d. Порог: MACLOAD_MIN_FREE_MB.\n",
+                (unsigned long long)(ms.ullAvailPageFile >> 20), (unsigned long long)(min_free >> 20),
+                (unsigned long long)(pc.PrivateUsage >> 20), nproc);
+        fflush(stderr);
+        ExitProcess(137);
+    }
+}
 
 static void program_start(void)
 {
@@ -573,6 +607,7 @@ int main(void)
      * «прощупывать» guard-страницы Windows по одной, поэтому заранее
      * выделяем весь стек (8 МБ — как на macOS по умолчанию). */
     SIZE_T stack = g_main_image->stacksize ? g_main_image->stacksize : (8u << 20);
+    CloseHandle(CreateThread(NULL, 64 * 1024, mem_watchdog, NULL, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL));
     HANDLE t = CreateThread(NULL, vm_base() ? (1u << 20) : stack, run_thread, (LPVOID)(uintptr_t)stack, 0, NULL);
     if (!t) {
         DWORD e = GetLastError();
