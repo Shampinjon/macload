@@ -145,19 +145,34 @@ int macho_parse_w(macho_image *img, const wchar_t *wpath)
     wchar_t full[MAX_PATH * 2];
     if (!GetFullPathNameW(wpath, MAX_PATH * 2, full, NULL)) wcscpy(full, wpath);
     img->path_w = _wcsdup(full);
-    FILE *f = _wfopen(full, L"rb");
-    if (!f) { char *u = w_to_u8(full); fprintf(stderr, "vdk: не открыть %s\n", u); free(u); return -1; }
-    fseek(f, 0, SEEK_END);
-    long long sz = _ftelli64(f);
-    fseek(f, 0, SEEK_SET);
-    img->file_alloc = malloc(sz);
-    img->file_size = sz;
-    if (!img->file_alloc || fread(img->file_alloc, 1, sz, f) != (size_t)sz) {
+    /* Файл может быть на миг занят (антивирус проверяет свежую библиотеку): повторяем */
+    long long sz = 0;
+    size_t got = 0;
+    int err = 0, failed = 1;
+    for (int attempt = 0; attempt < 5 && failed; attempt++) {
+        if (attempt) Sleep(100 * attempt);
+        FILE *f = _wfopen(full, L"rb");
+        if (!f) {
+            if (attempt == 4) { char *u = w_to_u8(full); fprintf(stderr, "vdk: не открыть %s\n", u); free(u); return -1; }
+            continue;
+        }
+        fseek(f, 0, SEEK_END);
+        sz = _ftelli64(f);
+        fseek(f, 0, SEEK_SET);
+        free(img->file_alloc);
+        img->file_alloc = malloc(sz > 0 ? (size_t)sz : 1);
+        img->file_size = (size_t)sz;
+        got = 0;
+        if (img->file_alloc && sz > 0) got = fread(img->file_alloc, 1, (size_t)sz, f);
+        err = errno;
+        failed = !img->file_alloc || sz <= 0 || got != (size_t)sz;
         fclose(f);
-        fprintf(stderr, "vdk: ошибка чтения\n");
+    }
+    if (failed) {
+        fprintf(stderr, "vdk: ошибка чтения (размер %lld, прочитано %zu, память %s, errno %d, winerr %lu)\n",
+                sz, got, img->file_alloc ? "есть" : "НЕ выделена", err, (unsigned long)GetLastError());
         return -1;
     }
-    fclose(f);
 
     if (select_slice(img) < 0) return -1;
 
