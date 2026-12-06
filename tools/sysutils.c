@@ -11,6 +11,7 @@
 #include <string.h>
 #include <stdint.h>
 #include <unistd.h>
+#include <dirent.h>
 
 int sysctlbyname(const char *name, void *oldp, size_t *oldlenp, void *newp, size_t newlen);
 
@@ -31,9 +32,25 @@ static void sysget(const char *name, char *out, size_t cap)
 
 #define CLT "/Library/Developer/CommandLineTools"
 
+/* компилятор из любого источника: Command Line Tools, MacPorts (clang-mp-18, gcc-mp-14), /usr/bin */
+static int has_compiler_in(const char *dir)
+{
+    DIR *d = opendir(dir);
+    if (!d) return 0;
+    struct dirent *e;
+    int found = 0;
+    while ((e = readdir(d))) {
+        const char *n = e->d_name;
+        if (!strncmp(n, "clang", 5) || !strncmp(n, "gcc", 3) || !strcmp(n, "cc")) { found = 1; break; }
+    }
+    closedir(d);
+    return found;
+}
+
 static int clt_present(void)
 {
-    return access(CLT "/usr/bin/clang", X_OK) == 0 || access("/usr/bin/clang", X_OK) == 0;
+    return access(CLT "/usr/bin/clang", X_OK) == 0 || has_compiler_in("/usr/bin") ||
+           has_compiler_in("/opt/local/bin") || has_compiler_in("/usr/local/bin");
 }
 
 static int cmd_xcode_select(int argc, char **argv)
@@ -45,7 +62,7 @@ static int cmd_xcode_select(int argc, char **argv)
                 fprintf(stderr, "xcode-select: error: unable to get active developer directory, use `sudo xcode-select --switch path/to/Xcode.app` to set one (or see `man xcode-select`)\n");
                 return 2;
             }
-            puts(access(CLT "/usr/bin/clang", X_OK) == 0 ? CLT : "/usr");
+            puts(access(CLT "/usr/bin/clang", X_OK) == 0 ? CLT : has_compiler_in("/usr/bin") ? "/usr" : "/opt/local");
             return 0;
         }
         if (!strcmp(a, "-v") || !strcmp(a, "--version")) { puts("xcode-select version 2416."); return 0; }
@@ -77,6 +94,34 @@ static int cmd_xcode_select(int argc, char **argv)
 }
 
 /* ------------------------------- прочее ------------------------------- */
+
+static int cmd_xcrun(int argc, char **argv)
+{
+    int i = 1;
+    while (i < argc && argv[i][0] == '-') {
+        if (!strcmp(argv[i], "--show-sdk-path") || !strcmp(argv[i], "-show-sdk-path")) { puts("/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk"); return 0; }
+        if (!strcmp(argv[i], "--show-sdk-version") || !strcmp(argv[i], "-show-sdk-version")) { puts("26.0"); return 0; }
+        if (!strcmp(argv[i], "--find") || !strcmp(argv[i], "-find") || !strcmp(argv[i], "-f")) {
+            if (i + 1 >= argc) return 1;
+            const char *nm = argv[i + 1], *path = getenv("PATH");
+            char buf[1024];
+            while (path && *path) {
+                size_t l = strcspn(path, ":");
+                snprintf(buf, sizeof buf, "%.*s/%s", (int)l, path, nm);
+                if (access(buf, X_OK) == 0) { puts(buf); return 0; }
+                path += l + (path[l] == ':');
+            }
+            fprintf(stderr, "xcrun: error: unable to find utility \"%s\", not a developer tool or in PATH\n", nm);
+            return 1;
+        }
+        if (!strcmp(argv[i], "--sdk") || !strcmp(argv[i], "-sdk") || !strcmp(argv[i], "--toolchain") || !strcmp(argv[i], "-toolchain")) i++;
+        i++;
+    }
+    if (i >= argc) { fprintf(stderr, "xcrun: error: missing command\n"); return 64; }
+    execvp(argv[i], argv + i);
+    fprintf(stderr, "xcrun: error: unable to find utility \"%s\", not a developer tool or in PATH\n", argv[i]);
+    return 1;
+}
 
 static int cmd_arch(int argc, char **argv)
 {
@@ -488,6 +533,7 @@ int main(int argc, char **argv)
 {
     const char *n = base(argv[0]);
     if (!strcmp(n, "xcode-select")) return cmd_xcode_select(argc, argv);
+    if (!strcmp(n, "xcrun")) return cmd_xcrun(argc, argv);
     if (!strcmp(n, "arch")) return cmd_arch(argc, argv);
     if (!strcmp(n, "caffeinate")) return cmd_caffeinate(argc, argv);
     if (!strcmp(n, "open")) return cmd_open(argc, argv);

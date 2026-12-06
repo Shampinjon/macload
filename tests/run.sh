@@ -197,6 +197,9 @@ out=$(cd "$W" && wine "$VDK" plutil -type List.0 /tmp/t.plist 2>&1 | tr -d '\r')
 [ "$out" == "integer" ] && ok "plutil -type по пути с индексом" || bad "plutil -type: '$out'"
 out=$(cd "$W" && wine "$VDK" xcode-select -p 2>&1); c=$?
 [ $c == 2 ] && echo "$out" | grep -q "unable to get active developer directory" && ok "xcode-select -p без инструментов: код 2" || bad "xcode-select: '$out' код $c"
+mkdir -p "$W/root/opt/local/bin"; : > "$W/root/opt/local/bin/clang-mp-18"
+out=$(cd "$W" && wine "$VDK" xcode-select -p 2>&1 | tr -d '\r'); [ "$out" == "/opt/local" ] && ok "xcode-select -p видит компилятор MacPorts" || bad "xcode-select mp: '$out'"
+rm -f "$W/root/opt/local/bin/clang-mp-18"
 out=$(cd "$W" && wine "$VDK" arch 2>&1 | tr -d '\r'); [ "$out" == "i386" ] && ok "arch" || bad "arch: '$out'"
 out=$(cd "$W" && wine "$VDK" system_profiler SPSoftwareDataType 2>&1); echo "$out" | grep -q "macOS 26.0" && ok "system_profiler SPSoftwareDataType" || bad "system_profiler: '$out'"
 # sw_vers песочницы

@@ -319,8 +319,8 @@ static void install_sudo(void)
     install_builtin(L"bin", L"sudo", sudo_macho, sudo_macho_len);
     install_builtin(L"sbin", L"sysctl", sysctl_macho, sysctl_macho_len);
     install_builtin(L"bin", L"sw_vers", sw_vers_macho, sw_vers_macho_len);
-    static const wchar_t *const su[] = { L"xcode-select", L"arch", L"caffeinate", L"open", L"system_profiler", L"plutil" };
-    for (int i = 0; i < 6; i++) install_builtin(L"bin", su[i], sysutils_macho, sysutils_macho_len);
+    static const wchar_t *const su[] = { L"xcode-select", L"arch", L"caffeinate", L"open", L"system_profiler", L"plutil", L"xcrun" };
+    for (int i = 0; i < 7; i++) install_builtin(L"bin", su[i], sysutils_macho, sysutils_macho_len);
 }
 
 int main(void)
