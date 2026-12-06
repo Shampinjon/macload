@@ -380,6 +380,25 @@ SYSV static void *m_bsearch(const void *key, const void *base, size_t n, size_t 
 /* stdio                                                               */
 /* ------------------------------------------------------------------ */
 
+/* open с FILE_SHARE_DELETE: как на POSIX, открытый файл можно переименовать и удалить
+ * (clang переименовывает временный файл, пока он ещё открыт) */
+static int open_sharing(const wchar_t *wp, int w, int pm)
+{
+    DWORD acc = (w & 3) == _O_RDONLY ? GENERIC_READ : (w & 3) == _O_WRONLY ? GENERIC_WRITE : (GENERIC_READ | GENERIC_WRITE);
+    DWORD disp;
+    if ((w & _O_CREAT) && (w & _O_EXCL)) disp = CREATE_NEW;
+    else if ((w & _O_CREAT) && (w & _O_TRUNC)) disp = CREATE_ALWAYS;
+    else if (w & _O_CREAT) disp = OPEN_ALWAYS;
+    else if (w & _O_TRUNC) disp = TRUNCATE_EXISTING;
+    else disp = OPEN_EXISTING;
+    DWORD attrs = ((w & _O_CREAT) && !(pm & _S_IWRITE)) ? FILE_ATTRIBUTE_READONLY : FILE_ATTRIBUTE_NORMAL;
+    HANDLE h = CreateFileW(wp, acc, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, disp, attrs, NULL);
+    if (h == INVALID_HANDLE_VALUE) { libsys_set_errno_from_win32(GetLastError()); return -1; }
+    int fd = _open_osfhandle((intptr_t)h, w & (_O_APPEND | _O_BINARY | _O_RDONLY));
+    if (fd < 0) { CloseHandle(h); mac_errno = 24; return -1; }
+    return fd;
+}
+
 SYSV static void *m_fopen(const char *path, const char *mode)
 {
     /* на macOS нет «текстового режима»: всегда открываем бинарно */
@@ -390,7 +409,22 @@ SYSV static void *m_fopen(const char *path, const char *mode)
     if (!strchr(m, 'b')) strcat(m, "b");
     wchar_t *wp = path_to_win(path), *wm = u8_to_w(m);
     if (strpbrk(m, "wa+") && !fs_may_modify(wp, FSM_FOLLOW)) { free(wp); free(wm); return NULL; }
-    FILE *f = _wfopen(wp, wm);
+    int ow = _O_BINARY, plus = strchr(m, '+') != NULL;
+    if (m[0] == 'r') ow |= plus ? _O_RDWR : _O_RDONLY;
+    else if (m[0] == 'w') ow |= (plus ? _O_RDWR : _O_WRONLY) | _O_CREAT | _O_TRUNC;
+    else if (m[0] == 'a') ow |= (plus ? _O_RDWR : _O_WRONLY) | _O_CREAT | _O_APPEND;
+    else { free(wp); free(wm); mac_errno = 22; return NULL; }
+    if (m[0] == 'w' && strchr(m, 'x')) ow |= _O_EXCL;
+    FILE *f = NULL;
+    DWORD fa = GetFileAttributesW(wp);
+    if (fa != INVALID_FILE_ATTRIBUTES && (fa & FILE_ATTRIBUTE_DIRECTORY)) f = _wfopen(wp, wm);   /* каталог — как раньше */
+    else {
+        int fd = open_sharing(wp, ow, _S_IREAD | _S_IWRITE);
+        if (fd >= 0 && !(f = _wfdopen(fd, wm))) _close(fd);
+        if (fd >= 0 && f) { fd_noinherit(fd); free(wp); free(wm); return mf_wrap(f, mode); }
+        free(wp); free(wm);
+        return mf_wrap(NULL, mode);
+    }
     if (!f) set_err();
     else fd_noinherit(_fileno(f));
     free(wp); free(wm);
@@ -758,9 +792,8 @@ int libsys_open(const char *path, int flags, int mode)
         free(wp);
         return fd;
     }
-    int r = _wopen(wp, w, pm);
-    if (r < 0) set_err();
-    else {
+    int r = open_sharing(wp, w, pm);
+    if (r >= 0) {
         fd_noinherit(r);
         fd_set_cloexec(r, (flags & 0x1000000) != 0);   /* O_CLOEXEC */
     }

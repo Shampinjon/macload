@@ -629,8 +629,42 @@ SYSV static void *m_CFArrayCreateMutable(void *a, long cap, const void *cb) { (v
 SYSV static void m_CFArrayAppendValue(void *arr, const void *v) { (void)arr; (void)v; }
 SYSV static void *m_CFStringCreateWithBytes(void *a, const void *b, long n, unsigned enc, int isext) { (void)a; (void)b; (void)n; (void)enc; (void)isext; return NULL; }
 
+void libsys_set_errno_from_win32(DWORD e);
+/* copyfile/fcopyfile: копируем данные (атрибуты и xattr на Windows не нужны) */
+SYSV static int m_copyfile(const char *from, const char *to, void *st, unsigned flags)
+{
+    (void)st;
+    wchar_t *wa = path_to_win(from), *wb = path_to_win(to);
+    if (!fs_may_modify(wb, 0)) { free(wa); free(wb); return -1; }
+    BOOL ok = CopyFileW(wa, wb, (flags & (1u << 17)) != 0);      /* COPYFILE_EXCL */
+    DWORD e = GetLastError();
+    if (!ok && e == ERROR_ACCESS_DENIED) {                      /* получатель «только для чтения» */
+        DWORD at = GetFileAttributesW(wb);
+        if (at != INVALID_FILE_ATTRIBUTES && (at & FILE_ATTRIBUTE_READONLY) && !(flags & (1u << 17)) &&
+            SetFileAttributesW(wb, at & ~FILE_ATTRIBUTE_READONLY)) { ok = CopyFileW(wa, wb, FALSE); e = GetLastError(); }
+    }
+    free(wa); free(wb);
+    if (ok) return 0;
+    libsys_set_errno_from_win32(e);
+    return -1;
+}
+SYSV static int m_fcopyfile(int fd_from, int fd_to, void *st, unsigned flags)
+{
+    (void)st; (void)flags;
+    HANDLE a = (HANDLE)_get_osfhandle(fd_from), b = (HANDLE)_get_osfhandle(fd_to);
+    if (a == INVALID_HANDLE_VALUE || b == INVALID_HANDLE_VALUE) { SET_ERRNO(9); return -1; }
+    static char buf[65536];
+    for (;;) {
+        DWORD n = 0, w = 0;
+        if (!ReadFile(a, buf, sizeof buf, &n, NULL)) { libsys_set_errno_from_win32(GetLastError()); return -1; }
+        if (!n) return 0;
+        if (!WriteFile(b, buf, n, &w, NULL) || w != n) { libsys_set_errno_from_win32(GetLastError()); return -1; }
+    }
+}
+
 #define F(sym, fn) { #sym, (void *)(fn) }
 const struct shim_entry more_shims[] = {
+    F(_copyfile, m_copyfile), F(_fcopyfile, m_fcopyfile),
     F(____tolower_l, m____tolower_l), F(____toupper_l, m____toupper_l), F(_wcsxfrm, m_wcsxfrm),
     F(_CFArrayCreateMutable, m_CFArrayCreateMutable), F(_CFArrayAppendValue, m_CFArrayAppendValue),
     F(_CFStringCreateWithBytes, m_CFStringCreateWithBytes), F(_kCFTypeArrayCallBacks, cf_array_callbacks),
@@ -722,7 +756,7 @@ const struct shim_entry more_shims[] = {
     F(_kqueue, m_enosys), F(_kevent, m_enosys),
     F(_posix_openpt, m_enosys), F(_grantpt, m_enosys), F(_unlockpt, m_enosys), F(_ptsname, m_enosys_null),
     F(_ptsname_r, m_enosys), F(_openpty, m_enosys), F(_forkpty, m_enosys), F(_login_tty, m_enosys),
-    F(_copyfile, m_enosys), F(_fcopyfile, m_enosys), F(_getattrlist, m_enotsup), F(_setattrlist, m_enotsup),
+    F(_getattrlist, m_enotsup), F(_setattrlist, m_enotsup),
     F(_chflags, m_zero), F(_lchflags, m_zero), F(_fchflags, m_zero), F(_lutimes, m_zero),
     F(_fremovexattr, m_enotsup), F(_flistxattr, m_enotsup), F(_acl_delete_def_file, m_enotsup),
     F(_getcontext, m_enosys), F(_setcontext, m_enosys), F(_makecontext, m_enosys), F(_syscall, m_enosys),

@@ -79,6 +79,19 @@ int main(void)
     puts("");
     for (int i = 0; i < 20; i++) printf("%02x", pk[i]);
     printf("\nmono=%d\n", mono);
+    {   /* clang переименовывает временный файл, пока он открыт */
+        FILE *tf = fopen("/tmp/vdk_ren_a.txt", "w");
+        fputs("abc", tf); fflush(tf);
+        int rr = rename("/tmp/vdk_ren_a.txt", "/tmp/vdk_ren_b.txt");
+        fputs("def", tf); fclose(tf);
+        char rb[16] = { 0 };
+        FILE *rf = fopen("/tmp/vdk_ren_b.txt", "r");
+        if (rf) { if (!fgets(rb, 16, rf)) rb[0] = 0; fclose(rf); }
+        FILE *uf = fopen("/tmp/vdk_ren_b.txt", "r");
+        int ur = uf ? remove("/tmp/vdk_ren_b.txt") : -1;      /* удалить открытый */
+        if (uf) fclose(uf);
+        printf("rename-open %d %s unlink-open %d\n", rr, rb, ur);
+    }
     {   /* программа (bash) подменяет environ своим массивом */
         static char *myenv[] = { "A1=x", "LC_TEST=y", NULL };
         environ = myenv;
