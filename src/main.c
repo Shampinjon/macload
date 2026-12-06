@@ -248,6 +248,66 @@ static void rename_old_exe(void)
                         "  Вместо macload пишите vdk: например, vdk update, vdk install git.\n");
 }
 
+
+/* Скрипт tools/port.sh -> /opt/local/bin/port (MacPorts-совместимая команда) */
+static const char port_script[] =
+"#!/bin/sh\n"
+"# port — MacPorts-совместимая команда песочницы vdk: ставит пакеты через `vdk install`\n"
+"while [ $# -gt 0 ]; do\n"
+"    case \"$1\" in -*) shift ;; *) break ;; esac\n"
+"done\n"
+"cmd=$1\n"
+"[ $# -gt 0 ] && shift\n"
+"case \"$cmd\" in\n"
+"install)\n"
+"    rc=0\n"
+"    for p in \"$@\"; do\n"
+"        case \"$p\" in\n"
+"        +* | -* | *=*) ;;\n"
+"        *) \"${VDK_EXE:-vdk}\" install \"$p\" || rc=$? ;;\n"
+"        esac\n"
+"    done\n"
+"    exit $rc ;;\n"
+"installed)\n"
+"    n=0\n"
+"    for f in /opt/local/var/vdk/*.contents; do\n"
+"        [ -e \"$f\" ] || continue\n"
+"        [ $n = 0 ] && echo \"The following ports are currently installed:\"\n"
+"        n=1\n"
+"        b=${f##*/}\n"
+"        echo \"  ${b%.contents} @installed (active)\"\n"
+"    done\n"
+"    [ $n = 0 ] && echo \"None of the specified ports are installed.\"\n"
+"    exit 0 ;;\n"
+"version) echo \"Version: 2.10.0\" ;;\n"
+"selfupdate | sync | clean | upgrade | select | reclaim | rev-upgrade | \"\") exit 0 ;;\n"
+"*) echo \"port: command '$cmd' is not supported in vdk\" >&2; exit 1 ;;\n"
+"esac\n";
+static void install_port_script(void)
+{
+    const wchar_t *root = posixfs_root();
+    if (!root) return;
+    wchar_t path[MAX_PATH + 40];
+    swprintf(path, MAX_PATH + 40, L"%ls\\opt", root); CreateDirectoryW(path, NULL);
+    wcscat(path, L"\\local"); CreateDirectoryW(path, NULL);
+    wcscat(path, L"\\bin"); CreateDirectoryW(path, NULL);
+    wcscat(path, L"\\port");
+    HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    if (h != INVALID_HANDLE_VALUE) {
+        static char b[sizeof port_script + 8];
+        DWORD n = 0;
+        ReadFile(h, b, sizeof b, &n, NULL);
+        CloseHandle(h);
+        if (n == sizeof port_script - 1 && !memcmp(b, port_script, n)) return;
+        SetFileAttributesW(path, FILE_ATTRIBUTE_NORMAL);
+    }
+    h = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return;
+    DWORD w;
+    WriteFile(h, port_script, sizeof port_script - 1, &w, NULL);
+    CloseHandle(h);
+}
+
 /* /usr/bin/vdk в песочнице: команды vdk работают внутри bash */
 static void install_vdk_wrapper(void)
 {
@@ -365,7 +425,7 @@ int main(void)
         return 1;
     }
     if (!GetEnvironmentVariableW(L"MACLOAD_CHILD", NULL, 0)) {
-        install_sudo(); install_vdk_wrapper();   /* верхний запуск */
+        install_sudo(); install_vdk_wrapper(); install_port_script();   /* верхний запуск */
         wchar_t sid[16];                          /* «окно»: общая метка пароля sudo для всех подоболочек */
         swprintf(sid, 16, L"%lu", (unsigned long)GetCurrentProcessId());
         if (!GetEnvironmentVariableW(L"MACLOAD_SESSION", NULL, 0)) SetEnvironmentVariableW(L"MACLOAD_SESSION", sid);

@@ -202,6 +202,9 @@ out=$(cd "$W" && wine "$VDK" xcode-select -p 2>&1 | tr -d '\r'); [ "$out" == "/o
 rm -f "$W/root/opt/local/bin/clang-mp-18"
 out=$(cd "$W" && wine "$VDK" arch 2>&1 | tr -d '\r'); [ "$out" == "i386" ] && ok "arch" || bad "arch: '$out'"
 out=$(cd "$W" && wine "$VDK" system_profiler SPSoftwareDataType 2>&1); echo "$out" | grep -q "macOS 26.0" && ok "system_profiler SPSoftwareDataType" || bad "system_profiler: '$out'"
+# port (MacPorts-совместимая команда) ставится как скрипт
+(cd "$W" && wine "$VDK" sw_vers >/dev/null 2>&1)
+cmp -s tools/port.sh "$W/root/opt/local/bin/port" && ok "port: скрипт установлен в /opt/local/bin" || bad "port: скрипт не совпадает"
 # sw_vers песочницы
 out=$(cd "$W" && wine "$OLDPWD/$B/vdk.exe" sw_vers -productVersion 2>&1); c=$?
 [ "$out" == "26.0" ] && ok "sw_vers -productVersion = 26.0" || bad "sw_vers: '$out' код $c"
