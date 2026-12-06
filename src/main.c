@@ -5,6 +5,7 @@
  *   macload --dump программа                показать устройство файла
  */
 #include <windows.h>
+#include <psapi.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -573,7 +574,17 @@ int main(void)
      * выделяем весь стек (8 МБ — как на macOS по умолчанию). */
     SIZE_T stack = g_main_image->stacksize ? g_main_image->stacksize : (8u << 20);
     HANDLE t = CreateThread(NULL, vm_base() ? (1u << 20) : stack, run_thread, (LPVOID)(uintptr_t)stack, 0, NULL);
-    if (!t) { fprintf(stderr, "vdk: CreateThread: %lu\n", GetLastError()); return 1; }
+    if (!t) {
+        DWORD e = GetLastError();
+        MEMORYSTATUSEX ms = { sizeof ms };
+        PROCESS_MEMORY_COUNTERS_EX pc = { sizeof pc };
+        GlobalMemoryStatusEx(&ms);
+        GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS *)&pc, sizeof pc);
+        fprintf(stderr, "vdk: CreateThread: %lu (лимит памяти системы %llu МБ, свободно %llu МБ; в этом процессе занято %llu МБ; арена %p, стек %llu КБ)\n",
+                e, (unsigned long long)(ms.ullTotalPageFile >> 20), (unsigned long long)(ms.ullAvailPageFile >> 20),
+                (unsigned long long)(pc.PrivateUsage >> 20), (void *)vm_base(), (unsigned long long)(stack >> 10));
+        return 1;
+    }
     WaitForSingleObject(t, INFINITE);
     DWORD code = 0;
     GetExitCodeThread(t, &code);

@@ -5,7 +5,7 @@ WINFLAGS = -O2 -g -Wall -Wextra -std=gnu11 -Wno-unused-parameter
 VERSION := $(shell cat VERSION)
 # Сборка для разработки (GitHub Actions): BUILD_NUMBER и BUILD_COMMIT из окружения
 BUILD_DEFS = $(if $(BUILD_NUMBER),-DMACLOAD_BUILD='"$(BUILD_NUMBER)"' -DMACLOAD_COMMIT='"$(BUILD_COMMIT)"')
-WINLIBS  = -static -lwinhttp -lbcrypt -lws2_32
+WINLIBS  = -static -lwinhttp -lbcrypt -lws2_32 -lpsapi
 
 MACCC    ?= clang
 MACLD    ?= ld64.lld-18
