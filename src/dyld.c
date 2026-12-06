@@ -340,6 +340,7 @@ static int prepare_new(void)
         if (im->fixed_up) continue;
         if (macho_fixup(im) < 0 || macho_setup_tlv(im) < 0 || macho_protect(im) < 0) return -1;
         im->fixed_up = 1;
+        macho_trim_file(im);
     }
     return 0;
 }

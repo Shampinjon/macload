@@ -643,6 +643,29 @@ int macho_fixup(macho_image *img)
     return 0;
 }
 
+
+/* Копия файла в памяти нужна только для заголовка, таблиц привязок и LINKEDIT (экспорты, символы).
+ * Содержимое сегментов уже скопировано в образ — возвращаем системе эти страницы: у clang и ld
+ * библиотеки LLVM занимают сотни мегабайт, и без этого на Windows упираемся в лимит выделенной
+ * памяти (ошибка 1455). Файл больше 2 МБ лежит в собственной области арены, страницы внутри неё
+ * можно освобождать по одной; fork копирует только занятые страницы. */
+void macho_trim_file(macho_image *img)
+{
+    static long min_size = -1;
+    if (min_size < 0) { const char *e = getenv("MACLOAD_TRIM_MIN"); min_size = e && *e ? atol(e) : (2L << 20); }
+    if (img->file_size < (size_t)min_size || !img->hdr) return;
+    uintptr_t keep = (uintptr_t)img->file + sizeof(struct mach_header_64) + img->hdr->sizeofcmds;
+    for (int i = 0; i < img->nsegs; i++) {
+        const macho_seg *sg = &img->segs[i];
+        if (!strcmp(sg->name, "__LINKEDIT") || !sg->filesize) continue;
+        uintptr_t a = (uintptr_t)img->file + sg->fileoff, b = a + sg->filesize;
+        if (a < keep) a = keep;
+        a = (a + 4095) & ~(uintptr_t)4095;
+        b &= ~(uintptr_t)4095;
+        if (b > a) VirtualFree((void *)a, b - a, MEM_DECOMMIT);
+    }
+}
+
 int macho_protect(macho_image *img)
 {
     for (int i = 0; i < img->nsegs; i++) {

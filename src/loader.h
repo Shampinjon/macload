@@ -116,6 +116,7 @@ extern int g_force_slide;   /* -s: не вставать на родной ад�
 #define LOG(...) do { if (g_verbose) fprintf(stderr, "[macload] " __VA_ARGS__); } while (0)
 
 int   macho_parse(macho_image *img, const char *path);
+void  macho_trim_file(macho_image *img);
 int   macho_parse_w(macho_image *img, const wchar_t *path);
 void *macho_host(macho_image *img, uint64_t vm);
 void *macho_missing_stub(const char *name);
