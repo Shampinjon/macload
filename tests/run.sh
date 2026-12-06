@@ -200,6 +200,10 @@ out=$(cd "$W" && wine "$VDK" xcode-select -p 2>&1); c=$?
 mkdir -p "$W/root/opt/local/bin"; : > "$W/root/opt/local/bin/clang-mp-18"
 out=$(cd "$W" && wine "$VDK" xcode-select -p 2>&1 | tr -d '\r'); [ "$out" == "/opt/local" ] && ok "xcode-select -p видит компилятор MacPorts" || bad "xcode-select mp: '$out'"
 rm -f "$W/root/opt/local/bin/clang-mp-18"
+mkdir -p "$W/root/opt/local/var/vdk"; for pn in clang-18 gmake cctools ld64 git gawk; do : > "$W/root/opt/local/var/vdk/$pn.contents"; done
+out=$(cd "$W" && wine "$VDK" xcode-select --install 2>&1); c=$?
+[ $c == 1 ] && echo "$out" | grep -q "already installed" && ok "xcode-select --install: всё уже стоит -> код 1" || bad "xcode-select --install: '$out' код $c"
+rm -f "$W"/root/opt/local/var/vdk/{clang-18,gmake,cctools,ld64,git,gawk}.contents
 out=$(cd "$W" && wine "$VDK" arch 2>&1 | tr -d '\r'); [ "$out" == "i386" ] && ok "arch" || bad "arch: '$out'"
 out=$(cd "$W" && wine "$VDK" system_profiler SPSoftwareDataType 2>&1); echo "$out" | grep -q "macOS 26.0" && ok "system_profiler SPSoftwareDataType" || bad "system_profiler: '$out'"
 # port (MacPorts-совместимая команда) ставится как скрипт

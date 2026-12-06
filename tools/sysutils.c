@@ -12,6 +12,8 @@
 #include <stdint.h>
 #include <unistd.h>
 #include <dirent.h>
+#include <sys/stat.h>
+int system(const char *);
 
 int sysctlbyname(const char *name, void *oldp, size_t *oldlenp, void *newp, size_t newlen);
 
@@ -53,6 +55,60 @@ static int clt_present(void)
            has_compiler_in("/opt/local/bin") || has_compiler_in("/usr/local/bin");
 }
 
+/* xcode-select --install: ставим из MacPorts то, что входит в Command Line Tools и доступно нам */
+static int port_present(const char *port)
+{
+    char p[300];
+    snprintf(p, sizeof p, "/opt/local/var/vdk/%s.contents", port);
+    return access(p, F_OK) == 0;
+}
+
+static void write_wrapper(const char *name, const char *target)
+{
+    char p[300];
+    snprintf(p, sizeof p, "/opt/local/bin/%s", name);
+    if (access(p, F_OK) == 0) return;                 /* настоящий файл не трогаем */
+    char t[300];
+    snprintf(t, sizeof t, "/opt/local/bin/%s", target);
+    if (access(t, X_OK) != 0) return;
+    FILE *f = fopen(p, "w");
+    if (!f) return;
+    fprintf(f, "#!/bin/sh\nexec %s \"$@\"\n", target);
+    fclose(f);
+    chmod(p, 0755);
+}
+
+static int install_tools(void)
+{
+    static const char *const ports[] = { "clang-18", "gmake", "cctools", "ld64", "git", "gawk" };
+    const char *vdk = getenv("VDK_EXE");
+    if (!vdk || !*vdk) vdk = "vdk";
+    int todo = 0, rc = 0;
+    for (int i = 0; i < 6; i++) if (!port_present(ports[i])) todo++;
+    if (!todo) {
+        fprintf(stderr, "xcode-select: error: command line tools are already installed, use \"Software Update\" in System Settings to install updates\n");
+        return 1;
+    }
+    printf("xcode-select: installing command line developer tools (MacPorts packages: compiler, make, linker, git)\n");
+    fflush(stdout);
+    for (int i = 0; i < 6; i++) {
+        if (port_present(ports[i])) continue;
+        char cmd[600];
+        snprintf(cmd, sizeof cmd, "\"%s\" install %s", vdk, ports[i]);
+        if (system(cmd) != 0) { fprintf(stderr, "xcode-select: could not install %s\n", ports[i]); rc = 1; }
+    }
+    /* привычные имена из CLT */
+    write_wrapper("make", "gmake");
+    write_wrapper("cc", "clang-mp-18");
+    write_wrapper("clang", "clang-mp-18");
+    write_wrapper("clang++", "clang++-mp-18");
+    write_wrapper("gcc", "clang-mp-18");
+    write_wrapper("g++", "clang++-mp-18");
+    puts(rc ? "xcode-select: some tools were not installed" : "xcode-select: tools installed");
+    puts("xcode-select: note: Apple's SDK (system headers) cannot be installed; compiling programs that need it may fail");
+    return rc;
+}
+
 static int cmd_xcode_select(int argc, char **argv)
 {
     for (int i = 1; i < argc; i++) {
@@ -66,16 +122,7 @@ static int cmd_xcode_select(int argc, char **argv)
             return 0;
         }
         if (!strcmp(a, "-v") || !strcmp(a, "--version")) { puts("xcode-select version 2416."); return 0; }
-        if (!strcmp(a, "--install") || !strcmp(a, "-i")) {
-            if (clt_present()) {
-                fprintf(stderr, "xcode-select: error: command line tools are already installed, use \"Software Update\" in System Settings to install updates\n");
-                return 1;
-            }
-            fprintf(stderr,
-                "xcode-select: note: Command Line Tools cannot be installed in vdk: Apple distributes them only through its own installer.\n"
-                "xcode-select: note: a compiler and make can be installed with: vdk install clang-18 gmake\n");
-            return 1;
-        }
+        if (!strcmp(a, "--install") || !strcmp(a, "-i")) return install_tools();
         if (!strcmp(a, "-s") || !strcmp(a, "--switch") || !strcmp(a, "-r") || !strcmp(a, "--reset")) {
             fprintf(stderr, "xcode-select: error: changing the developer directory is not supported in vdk\n");
             return 1;
