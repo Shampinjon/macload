@@ -249,6 +249,50 @@ static void rename_old_exe(void)
 }
 
 
+
+/* «SDK» для компилятора: заголовки и libSystem.tbd -> /Library/Developer/CommandLineTools/SDKs/MacOSX.sdk */
+extern const unsigned char sdk_blob[];
+extern const unsigned sdk_blob_len;
+static void install_sdk(void)
+{
+    const wchar_t *root = posixfs_root();
+    if (!root) return;
+    wchar_t base[MAX_PATH * 2], mark[MAX_PATH * 2];
+    swprintf(base, MAX_PATH * 2, L"%ls\\Library\\Developer\\CommandLineTools\\SDKs\\MacOSX.sdk", root);
+    swprintf(mark, MAX_PATH * 2, L"%ls\\.vdk-sdk", base);
+    uint32_t h = 2166136261u;                                   /* FNV-1a блоба: знак «уже поставлено» */
+    for (unsigned i = 0; i < sdk_blob_len; i++) h = (h ^ sdk_blob[i]) * 16777619u;
+    char want[32];
+    snprintf(want, sizeof want, "%08x %u", h, sdk_blob_len);
+    char have[32] = "";
+    HANDLE mh = CreateFileW(mark, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    if (mh != INVALID_HANDLE_VALUE) { DWORD n = 0; ReadFile(mh, have, sizeof have - 1, &n, NULL); have[n] = 0; CloseHandle(mh); }
+    if (!strcmp(have, want)) return;
+    for (unsigned off = 0; off + 8 <= sdk_blob_len; ) {
+        uint32_t pl, dl;
+        memcpy(&pl, sdk_blob + off, 4); off += 4;
+        char path[512];
+        if (pl >= sizeof path || off + pl + 4 > sdk_blob_len) return;
+        memcpy(path, sdk_blob + off, pl); path[pl] = 0; off += pl;
+        memcpy(&dl, sdk_blob + off, 4); off += 4;
+        if (off + dl > sdk_blob_len) return;
+        wchar_t full[MAX_PATH * 3];
+        int n = swprintf(full, MAX_PATH * 3, L"%ls\\", base);
+        for (const char *c = path; *c && n < MAX_PATH * 3 - 2; c++) full[n++] = *c == '/' ? L'\\' : (wchar_t)(unsigned char)*c;
+        full[n] = 0;
+        for (wchar_t *c = full + wcslen(root) + 1; *c; c++)          /* создать каталоги по пути */
+            if (*c == L'\\') { *c = 0; CreateDirectoryW(full, NULL); *c = L'\\'; }
+        HANDLE f = CreateFileW(full, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (f == INVALID_HANDLE_VALUE) return;
+        DWORD w;
+        WriteFile(f, sdk_blob + off, dl, &w, NULL);
+        CloseHandle(f);
+        off += dl;
+    }
+    mh = CreateFileW(mark, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (mh != INVALID_HANDLE_VALUE) { DWORD w; WriteFile(mh, want, (DWORD)strlen(want), &w, NULL); CloseHandle(mh); }
+}
+
 /* Скрипт tools/port.sh -> /opt/local/bin/port (MacPorts-совместимая команда) */
 static const char port_script[] =
 "#!/bin/sh\n"
@@ -426,7 +470,7 @@ int main(void)
         return 1;
     }
     if (!GetEnvironmentVariableW(L"MACLOAD_CHILD", NULL, 0)) {
-        install_sudo(); install_vdk_wrapper(); install_port_script();   /* верхний запуск */
+        install_sudo(); install_vdk_wrapper(); install_port_script(); install_sdk();   /* верхний запуск */
         wchar_t sid[16];                          /* «окно»: общая метка пароля sudo для всех подоболочек */
         swprintf(sid, 16, L"%lu", (unsigned long)GetCurrentProcessId());
         if (!GetEnvironmentVariableW(L"MACLOAD_SESSION", NULL, 0)) SetEnvironmentVariableW(L"MACLOAD_SESSION", sid);

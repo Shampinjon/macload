@@ -33,6 +33,7 @@ static void sysget(const char *name, char *out, size_t cap)
 /* ---------------------------- xcode-select ---------------------------- */
 
 #define CLT "/Library/Developer/CommandLineTools"
+#define SDK CLT "/SDKs/MacOSX.sdk"
 
 /* компилятор из любого источника: Command Line Tools, MacPorts (clang-mp-18, gcc-mp-14), /usr/bin */
 static int has_compiler_in(const char *dir)
@@ -146,7 +147,7 @@ static int cmd_xcrun(int argc, char **argv)
 {
     int i = 1;
     while (i < argc && argv[i][0] == '-') {
-        if (!strcmp(argv[i], "--show-sdk-path") || !strcmp(argv[i], "-show-sdk-path")) { puts("/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk"); return 0; }
+        if (!strcmp(argv[i], "--show-sdk-path") || !strcmp(argv[i], "-show-sdk-path")) { puts(SDK); return 0; }
         if (!strcmp(argv[i], "--show-sdk-version") || !strcmp(argv[i], "-show-sdk-version")) { puts("26.0"); return 0; }
         if (!strcmp(argv[i], "--find") || !strcmp(argv[i], "-find") || !strcmp(argv[i], "-f")) {
             if (i + 1 >= argc) return 1;
@@ -165,6 +166,7 @@ static int cmd_xcrun(int argc, char **argv)
         i++;
     }
     if (i >= argc) { fprintf(stderr, "xcrun: error: missing command\n"); return 64; }
+    if (access(SDK, F_OK) == 0) setenv("SDKROOT", SDK, 0);        /* clang ищет заголовки и libSystem здесь */
     execvp(argv[i], argv + i);
     fprintf(stderr, "xcrun: error: unable to find utility \"%s\", not a developer tool or in PATH\n", argv[i]);
     return 1;

@@ -209,6 +209,10 @@ out=$(cd "$W" && wine "$VDK" system_profiler SPSoftwareDataType 2>&1); echo "$ou
 # port (MacPorts-совместимая команда) ставится как скрипт
 (cd "$W" && wine "$VDK" sw_vers >/dev/null 2>&1)
 cmp -s tools/port.sh "$W/root/opt/local/bin/port" && ok "port: скрипт установлен в /opt/local/bin" || bad "port: скрипт не совпадает"
+# SDK для компилятора ставится с заголовками и libSystem.tbd
+(cd "$W" && wine "$VDK" sw_vers >/dev/null 2>&1)
+SDKD="$W/root/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk"
+[ -f "$SDKD/usr/include/stdio.h" ] && [ -f "$SDKD/usr/lib/libSystem.tbd" ] && [ -f "$SDKD/SDKSettings.json" ] && ok "SDK: заголовки и libSystem.tbd установлены" || bad "SDK не установлен"
 # sw_vers песочницы
 out=$(cd "$W" && wine "$OLDPWD/$B/vdk.exe" sw_vers -productVersion 2>&1); c=$?
 [ "$out" == "26.0" ] && ok "sw_vers -productVersion = 26.0" || bad "sw_vers: '$out' код $c"
