@@ -433,7 +433,20 @@ SYSV static void *m_fopen(const char *path, const char *mode)
 
 /* Все функции ниже получают FILE Apple (macfile.c); U(f) — поток msvcrt внутри */
 #define U(f) mf_u(f)
-#define SYNC_RET(T, expr) do { T r_ = (expr); mf_sync(f); return r_; } while (0)
+/* Запись через stdio в закрытый pipe: на macOS — SIGPIPE (по умолчанию смерть без сообщений),
+ * иначе EPIPE; msvcrt оставляет errno пустым, и bash писал «write error: Undefined error: 0» */
+int sig_raise_self(int s);
+static void pipe_err_u(FILE *u)
+{
+    if (!u || !ferror(u)) return;
+    if (errno && errno != EPIPE && errno != EINVAL) return;
+    int fd = _fileno(u);
+    if (fd < 0 || GetFileType((HANDLE)_get_osfhandle(fd)) != FILE_TYPE_PIPE) return;
+    mac_errno = 32;
+    sig_raise_self(13);
+}
+static void stdio_pipe_err(void *f) { pipe_err_u(mf_u(f)); }
+#define SYNC_RET(T, expr) do { T r_ = (expr); mf_sync(f); stdio_pipe_err(f); return r_; } while (0)
 SYSV static int    m_fclose(void *f)
 {
     FILE *u = U(f);
@@ -551,6 +564,7 @@ static int out_file(FILE *f, char *s, size_t n)
 {
     size_t w = fwrite(s, 1, n, f);
     free(s);
+    if (w != n) pipe_err_u(f);
     return w == n ? (int)n : -1;
 }
 

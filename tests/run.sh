@@ -213,6 +213,15 @@ cmp -s tools/port.sh "$W/root/opt/local/bin/port" && ok "port: скрипт ус
 (cd "$W" && wine "$VDK" sw_vers >/dev/null 2>&1)
 SDKD="$W/root/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk"
 [ -f "$SDKD/usr/include/stdio.h" ] && [ -f "$SDKD/usr/lib/libSystem.tbd" ] && [ -f "$SDKD/SDKSettings.json" ] && ok "SDK: заголовки и libSystem.tbd установлены" || bad "SDK не установлен"
+# запись stdio в закрытый pipe: SIGPIPE (код 141, тихо), как на macOS
+cat > "$W/pp.c" <<'PP'
+#include <stdio.h>
+int main(void){ for (int i=0;i<200000;i++) { if (printf("line %d\n", i) < 0) { fprintf(stderr, "write failed\n"); return 3; } } fflush(stdout); return 0; }
+PP
+clang -target x86_64-apple-macos11 -O1 -g0 -ffreestanding -nostdlibinc -isystem sdk/include -c "$W/pp.c" -o "$W/pp.o" && \
+  ld64.lld-18 -arch x86_64 -platform_version macos 11.0 11.0 -L "$B" -lSystem -o "$W/pp.macho" "$W/pp.o"
+(cd "$W" && wine "$OLDPWD/$B/vdk.exe" "$W/pp.macho" 2>"$W/pp.err" | head -n 1 >/dev/null; echo "${PIPESTATUS[0]}" > "$W/pp.code")
+[ "$(cat "$W/pp.code")" == "141" ] && [ ! -s "$W/pp.err" ] && ok "stdio в закрытый pipe: SIGPIPE, код 141" || bad "pipe: код $(cat "$W/pp.code"), stderr '$(cat "$W/pp.err")'"
 # sw_vers песочницы
 out=$(cd "$W" && wine "$OLDPWD/$B/vdk.exe" sw_vers -productVersion 2>&1); c=$?
 [ "$out" == "26.0" ] && ok "sw_vers -productVersion = 26.0" || bad "sw_vers: '$out' код $c"
