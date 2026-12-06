@@ -278,9 +278,10 @@ SYSV static int m_usleep(unsigned us)
 /* Память                                                              */
 /* ------------------------------------------------------------------ */
 
-SYSV static void *m_malloc(size_t n) { void *p = malloc(n); if (!p) mac_errno = 12; return p; }
-SYSV static void *m_calloc(size_t a, size_t b) { return calloc(a, b); }
-SYSV static void *m_realloc(void *p, size_t n) { return realloc(p, n); }
+#define MP_FN __attribute__((optimize("no-omit-frame-pointer")))
+MP_FN SYSV static void *m_malloc(size_t n) { if (g_memprof) memprof_record(n); void *p = malloc(n); if (!p) mac_errno = 12; return p; }
+MP_FN SYSV static void *m_calloc(size_t a, size_t b) { if (g_memprof) memprof_record(a * b); return calloc(a, b); }
+MP_FN SYSV static void *m_realloc(void *p, size_t n) { if (g_memprof) memprof_record(n); return realloc(p, n); }
 SYSV static void  m_free(void *p) { free(p); }
 
 /* ------------------------------------------------------------------ */
@@ -1145,6 +1146,7 @@ void *shim_lookup(const char *name)
 
 void libsys_init(void)
 {
+    memprof_init();
     proc_init();
     env_init();
     tty_init();

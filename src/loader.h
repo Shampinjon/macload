@@ -132,6 +132,10 @@ void *dyld_lookup(macho_image *img, int ord, const char *sym);
 int   dyld_is_hle(const char *install_name);
 const char *dyld_alias_package(const char *system_dylib);
 const char *dyld_symbolize(uint64_t addr, uint64_t *off, const char **image);
+extern int g_memprof;                       /* memprof.c: MACLOAD_MEMPROF=1 */
+void memprof_init(void);
+void memprof_record(size_t n);
+void memprof_dump(FILE *out);
 void  dyld_dump(const char *path);
 extern macho_image *g_main_image;
 int   macho_map(macho_image *img);

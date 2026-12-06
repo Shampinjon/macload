@@ -222,6 +222,18 @@ clang -target x86_64-apple-macos11 -O1 -g0 -ffreestanding -nostdlibinc -isystem 
   ld64.lld-18 -arch x86_64 -platform_version macos 11.0 11.0 -L "$B" -lSystem -o "$W/pp.macho" "$W/pp.o"
 (cd "$W" && wine "$OLDPWD/$B/vdk.exe" "$W/pp.macho" 2>"$W/pp.err" | head -n 1 >/dev/null; echo "${PIPESTATUS[0]}" > "$W/pp.code")
 [ "$(cat "$W/pp.code")" == "141" ] && [ ! -s "$W/pp.err" ] && ok "stdio в закрытый pipe: SIGPIPE, код 141" || bad "pipe: код $(cat "$W/pp.code"), stderr '$(cat "$W/pp.err")'"
+# профиль выделений памяти: MACLOAD_MEMPROF=1 показывает стек, который «сорит» памятью
+cat > "$W/leak.c" <<'LK'
+#include <stdlib.h>
+#include <string.h>
+static char *grow(size_t n) { char *p = malloc(n); memset(p, 1, n); return p; }
+static void leaky(int i) { grow(1 << 20); (void)i; }
+int main(void){ for (int i = 0; i < 100000; i++) leaky(i); return 0; }
+LK
+clang -target x86_64-apple-macos11 -O0 -fno-omit-frame-pointer -g0 -ffreestanding -nostdlibinc -isystem sdk/include -c "$W/leak.c" -o "$W/leak.o" && \
+  ld64.lld-18 -arch x86_64 -platform_version macos 11.0 11.0 -L "$B" -lSystem -o "$W/leak.macho" "$W/leak.o"
+out=$(cd "$W" && MACLOAD_MEMPROF=1 MACLOAD_MAX_MEM_MB=200 timeout 120 wine "$OLDPWD/$B/vdk.exe" "$W/leak.macho" 2>&1 | tr -d '\r')
+echo "$out" | grep -q "заняла больше 200 МБ" && echo "$out" | grep -q "_leaky" && ok "потолок памяти и профиль выделений (стек _grow/_leaky)" || bad "memprof: '$(echo "$out" | head -8)'"
 # sw_vers песочницы
 out=$(cd "$W" && wine "$OLDPWD/$B/vdk.exe" sw_vers -productVersion 2>&1); c=$?
 [ "$out" == "26.0" ] && ok "sw_vers -productVersion = 26.0" || bad "sw_vers: '$out' код $c"

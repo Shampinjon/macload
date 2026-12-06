@@ -104,6 +104,7 @@ void *vm_alloc(size_t size, DWORD prot)
             ReleaseSRWLockExclusive(&g_vm.lock);
             fprintf(stderr, "vdk: программа заняла больше %llu МБ памяти — отказ в выделении (лимит MACLOAD_MAX_MEM_MB)\n",
                     (unsigned long long)(g_vm.limit >> 20));
+            memprof_dump(stderr);
             AcquireSRWLockExclusive(&g_vm.lock);
         }
         ReleaseSRWLockExclusive(&g_vm.lock);

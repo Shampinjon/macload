@@ -176,6 +176,15 @@ static DWORD WINAPI mem_watchdog(LPVOID arg)
             HANDLE lf = CreateFileW(lp, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_ALWAYS, 0, NULL);
             if (lf != INVALID_HANDLE_VALUE) { WriteFile(lf, msg, (DWORD)ml, &wn, NULL); CloseHandle(lf); }
         }
+        if (g_memprof) {
+            memprof_dump(stderr);
+            if (root) {
+                wchar_t pp[MAX_PATH * 2];
+                _snwprintf(pp, MAX_PATH * 2, L"%ls\\tmp\\vdk-memprof.txt", root);
+                FILE *pf = _wfopen(pp, L"w");
+                if (pf) { memprof_dump(pf); fclose(pf); }
+            }
+        }
         ExitProcess(137);
     }
 }
