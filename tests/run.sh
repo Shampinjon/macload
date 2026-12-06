@@ -234,6 +234,16 @@ clang -target x86_64-apple-macos11 -O0 -fno-omit-frame-pointer -g0 -ffreestandin
   ld64.lld-18 -arch x86_64 -platform_version macos 11.0 11.0 -L "$B" -lSystem -o "$W/leak.macho" "$W/leak.o"
 out=$(cd "$W" && MACLOAD_MEMPROF=1 MACLOAD_MAX_MEM_MB=200 timeout 120 wine "$OLDPWD/$B/vdk.exe" "$W/leak.macho" 2>&1 | tr -d '\r')
 echo "$out" | grep -q "заняла больше 200 МБ" && echo "$out" | grep -q "_leaky" && ok "потолок памяти и профиль выделений (стек _grow/_leaky)" || bad "memprof: '$(echo "$out" | head -8)'"
+# глубина вложенных запусков: больше 200 — отказ (защита от размножения процессов)
+out=$(cd "$W" && MACLOAD_DEPTH=200 wine "$VDK" sw_vers 2>&1 | tr -d '\r'); 
+echo "$out" | grep -q "слишком глубокая" && ok "MACLOAD_DEPTH=200: запуск отклонён" || bad "depth: '$out'"
+# xcrun: ld из MacPorts — скрипт-цикл на xcrun; подставляется ld64.lld, цикл обрывается
+mkdir -p "$W/root/opt/local/bin" "$W/root/opt/local/libexec/llvm-18/bin"
+printf '#!/bin/sh\nexec /usr/bin/xcrun ld "$@"\n' > "$W/root/opt/local/bin/ld"
+cp "$B/tests/hello.macho" "$W/root/opt/local/libexec/llvm-18/bin/ld64.lld"
+out=$(cd "$W" && wine "$VDK" xcrun --find ld 2>&1 | tr -d '\r')
+[ "$out" == "/opt/local/libexec/llvm-18/bin/ld64.lld" ] && ok "xcrun --find ld -> ld64.lld из LLVM" || bad "xcrun find ld: '$out'"
+rm -f "$W/root/opt/local/bin/ld"; rm -rf "$W/root/opt/local/libexec"
 # sw_vers песочницы
 out=$(cd "$W" && wine "$OLDPWD/$B/vdk.exe" sw_vers -productVersion 2>&1); c=$?
 [ "$out" == "26.0" ] && ok "sw_vers -productVersion = 26.0" || bad "sw_vers: '$out' код $c"

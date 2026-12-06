@@ -143,9 +143,40 @@ static int cmd_xcode_select(int argc, char **argv)
 
 /* ------------------------------- прочее ------------------------------- */
 
+/* Инструменты разработчика: у MacPorts ld/ar/ranlib/... — скрипты, которые зовут `xcrun <имя>` и ждут
+ * настоящих инструментов Xcode. Их у нас нет, поэтому xcrun подставляет LLVM-аналоги из clang-18
+ * (ld64.lld, llvm-ar...). Иначе xcrun находил бы по PATH тот же скрипт, и процессы плодились бесконечно. */
+static const char *const tool_map[][2] = {
+    { "ld", "ld64.lld" }, { "ld-classic", "ld64.lld" }, { "ld-xcode", "ld64.lld" }, { "ar", "llvm-ar" },
+    { "ranlib", "llvm-ranlib" }, { "libtool", "llvm-libtool-darwin" }, { "lipo", "llvm-lipo" },
+    { "nm", "llvm-nm" }, { "otool", "llvm-otool" }, { "strip", "llvm-strip" }, { "strings", "llvm-strings" },
+    { "size", "llvm-size" }, { "objdump", "llvm-objdump" }, { "install_name_tool", "llvm-install-name-tool" },
+    { "dsymutil", "dsymutil" }, { "clang", "clang" }, { "clang++", "clang++" }, { NULL, NULL }
+};
+
+static int find_llvm_tool(const char *name, char *out, size_t cap)
+{
+    const char *real = NULL;
+    for (int i = 0; tool_map[i][0]; i++) if (!strcmp(tool_map[i][0], name)) real = tool_map[i][1];
+    if (!real) return 0;
+    DIR *d = opendir("/opt/local/libexec");
+    if (!d) return 0;
+    struct dirent *e;
+    int found = 0;
+    while (!found && (e = readdir(d))) {
+        if (strncmp(e->d_name, "llvm-", 5)) continue;
+        snprintf(out, cap, "/opt/local/libexec/%s/bin/%s", e->d_name, real);
+        if (access(out, X_OK) == 0) found = 1;
+    }
+    closedir(d);
+    return found;
+}
+
 static int cmd_xcrun(int argc, char **argv)
 {
     int i = 1;
+    /* защита от бесконечной цепочки xcrun -> скрипт -> xcrun */
+    int depth = getenv("VDK_XCRUN_DEPTH") ? atoi(getenv("VDK_XCRUN_DEPTH")) : 0;
     while (i < argc && argv[i][0] == '-') {
         if (!strcmp(argv[i], "--show-sdk-path") || !strcmp(argv[i], "-show-sdk-path")) { puts(SDK); return 0; }
         if (!strcmp(argv[i], "--show-sdk-version") || !strcmp(argv[i], "-show-sdk-version")) { puts("26.0"); return 0; }
@@ -153,6 +184,7 @@ static int cmd_xcrun(int argc, char **argv)
             if (i + 1 >= argc) return 1;
             const char *nm = argv[i + 1], *path = getenv("PATH");
             char buf[1024];
+            if (find_llvm_tool(nm, buf, sizeof buf)) { puts(buf); return 0; }
             while (path && *path) {
                 size_t l = strcspn(path, ":");
                 snprintf(buf, sizeof buf, "%.*s/%s", (int)l, path, nm);
@@ -166,8 +198,19 @@ static int cmd_xcrun(int argc, char **argv)
         i++;
     }
     if (i >= argc) { fprintf(stderr, "xcrun: error: missing command\n"); return 64; }
+    if (depth >= 3) {
+        fprintf(stderr, "xcrun: error: unable to find utility \"%s\" (цикл: инструмент ссылается на xcrun)\n", argv[i]);
+        return 1;
+    }
+    char dp[16];
+    snprintf(dp, sizeof dp, "%d", depth + 1);
+    setenv("VDK_XCRUN_DEPTH", dp, 1);
     if (access(SDK, F_OK) == 0) setenv("SDKROOT", SDK, 0);        /* clang ищет заголовки и libSystem здесь */
-    execvp(argv[i], argv + i);
+    char tool[1024];
+    if (!strchr(argv[i], '/') && find_llvm_tool(argv[i], tool, sizeof tool)) {
+        argv[i] = tool;
+        execv(tool, argv + i);
+    } else execvp(argv[i], argv + i);
     fprintf(stderr, "xcrun: error: unable to find utility \"%s\", not a developer tool or in PATH\n", argv[i]);
     return 1;
 }

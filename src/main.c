@@ -532,6 +532,17 @@ int main(void)
                         "  Укажите в MACLOAD_ROOT отдельную папку, например C:\\macload-root.\n", r);
         return 1;
     }
+    {   /* защита от бесконечного размножения процессов (скрипт -> скрипт -> ...) */
+        wchar_t dv[16];
+        DWORD dn = GetEnvironmentVariableW(L"MACLOAD_DEPTH", dv, 16);
+        long depth = dn && dn < 16 ? wcstol(dv, NULL, 10) : 0;
+        if (depth >= 200) {
+            fprintf(stderr, "vdk: цепочка вложенных запусков процессов слишком глубокая (%ld) — остановлено, похоже на зацикливание\n", depth);
+            return 126;
+        }
+        swprintf(dv, 16, L"%ld", depth + 1);
+        SetEnvironmentVariableW(L"MACLOAD_DEPTH", dv);
+    }
     if (!GetEnvironmentVariableW(L"MACLOAD_CHILD", NULL, 0)) {
         install_sudo(); install_vdk_wrapper(); install_port_script(); install_sdk();   /* верхний запуск */
         wchar_t sid[16];                          /* «окно»: общая метка пароля sudo для всех подоболочек */
