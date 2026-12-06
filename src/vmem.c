@@ -47,6 +47,8 @@ struct vm_state {
     /* освобождённые большие регионы: переиспользуем */
     struct { uintptr_t addr; size_t size; } freebig[MAX_FREE_BIG];
     int nfreebig;
+    uint64_t committed, limit;           /* занято в арене / потолок (MACLOAD_MAX_MEM_MB, по умолчанию 12 ГБ) */
+    int limit_reported;
 };
 static struct vm_state g_vm;
 
@@ -91,6 +93,22 @@ void *vm_alloc(size_t size, DWORD prot)
     size = round_gran(size ? size : 1);
     if (!g_vm.base) return VirtualAlloc(NULL, size, MEM_RESERVE | MEM_COMMIT, prot);
     AcquireSRWLockExclusive(&g_vm.lock);
+    if (!g_vm.limit) {
+        const char *e = getenv("MACLOAD_MAX_MEM_MB");
+        g_vm.limit = (e && *e ? (uint64_t)atoll(e) : 12288ull) << 20;
+    }
+    if (g_vm.committed + size > g_vm.limit) {
+        /* программа «зациклилась» на выделении памяти: останавливаем её, а не весь компьютер */
+        if (!g_vm.limit_reported) {
+            g_vm.limit_reported = 1;
+            ReleaseSRWLockExclusive(&g_vm.lock);
+            fprintf(stderr, "vdk: программа заняла больше %llu МБ памяти — отказ в выделении (лимит MACLOAD_MAX_MEM_MB)\n",
+                    (unsigned long long)(g_vm.limit >> 20));
+            AcquireSRWLockExclusive(&g_vm.lock);
+        }
+        ReleaseSRWLockExclusive(&g_vm.lock);
+        return NULL;
+    }
     uintptr_t a = 0;
     for (int i = 0; i < g_vm.nfreebig; i++) {
         if (g_vm.freebig[i].size >= size && g_vm.freebig[i].size <= size * 2) {
@@ -104,6 +122,9 @@ void *vm_alloc(size_t size, DWORD prot)
     ReleaseSRWLockExclusive(&g_vm.lock);
     if (!a) return NULL;
     if (!VirtualAlloc((void *)a, size, MEM_COMMIT, prot)) return NULL;
+    AcquireSRWLockExclusive(&g_vm.lock);
+    g_vm.committed += size;
+    ReleaseSRWLockExclusive(&g_vm.lock);
     return (void *)a;
 }
 
@@ -114,6 +135,7 @@ void vm_free(void *p, size_t size)
     if (a < g_vm.base || a >= g_vm.end) { VirtualFree(p, 0, MEM_RELEASE); return; }
     VirtualFree(p, size, MEM_DECOMMIT);
     AcquireSRWLockExclusive(&g_vm.lock);
+    g_vm.committed = g_vm.committed > size ? g_vm.committed - size : 0;
     if (g_vm.nfreebig < MAX_FREE_BIG) {
         g_vm.freebig[g_vm.nfreebig].addr = a;
         g_vm.freebig[g_vm.nfreebig].size = size;
